@@ -64,7 +64,7 @@ Inventory and lifecycle management for MeshCentral workstations and peripherals.
 - Hardware and user data come from MeshCentral node, system-information, and agent events. No extra endpoint collector is installed.
 - Inventory records are stored in MeshCentral's configured database and remain separate from MeshCentral node records.
 - Automatic workstations are matched by hardware identity, so replacing a MeshCentral node ID does not create a new physical asset.
-- The plugin synchronizes once after startup, every six hours, when requested manually, and when relevant agent events arrive. It does not poll every second or minute.
+- The plugin synchronizes once after startup, every six hours, and when requested manually. It does not synchronize on agent connection or information events.
 - Permissions and device-group visibility are enforced on the server.
 
 ## Requirements

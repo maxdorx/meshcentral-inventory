@@ -9,6 +9,18 @@ const crypto = require('node:crypto');
 
 const root = path.resolve(__dirname, '..');
 
+function runRescan(plugin, requestId) {
+    const session = {
+        domain: { id: '' },
+        user: { _id: 'user//admin', domain: '', siteadmin: 0xFFFFFFFF },
+        ws: { send(message) { session.response(JSON.parse(message)); } }
+    };
+    return new Promise((resolve) => {
+        session.response = resolve;
+        plugin.serveraction({ requestId: requestId || 'test-rescan', pluginaction: 'rescan' }, session);
+    });
+}
+
 test('server plugin loads and registers the expected permissions', () => {
     let registered = null;
     const database = {
@@ -24,6 +36,8 @@ test('server plugin loads and registers the expected permissions', () => {
     assert.deepEqual(Object.keys(registered.permissions), ['can_view', 'can_manage', 'can_sync']);
     assert.equal(typeof plugin.serveraction, 'function');
     assert.equal(typeof plugin.handleAdminReq, 'function');
+    assert.equal(plugin.hook_agentCoreIsStable, undefined);
+    assert.equal(plugin.hook_processAgentData, undefined);
     assert.ok(plugin.exports.includes('onDeviceRefreshEnd'));
     assert.ok(plugin.exports.includes('goPageStart'));
     assert.ok(plugin.exports.includes('setInventoryUrlMarker'));
@@ -113,10 +127,8 @@ test('opening a retained workstation without a mesh never asks MeshCentral to re
     assert.deepEqual(permissionContexts, [{}]);
 });
 
-test('agent synchronization accepts nodes in MeshCentral default domain', async () => {
+test('full synchronization accepts nodes in MeshCentral default domain', async () => {
     let savedAsset;
-    let finish;
-    const saved = new Promise((resolve) => { finish = resolve; });
     const node = {
         _id: 'node//device-1', domain: '', meshid: 'mesh//group-1', name: 'DEMO-LAP-042',
         osdesc: 'Windows 11', users: ['EXAMPLE\\serviceaccount', 'EXAMPLE\\operator'], agent: { id: 4, ver: 125 }
@@ -134,30 +146,28 @@ test('agent synchronization accepts nodes in MeshCentral default domain', async 
         },
         GetAllTypeNoTypeField(type, domain, callback) {
             assert.equal(domain, '');
+            if (type === 'node') return callback(null, [node]);
+            if (type === 'sysinfo') return callback(null, [sysinfo]);
             if (type === 'inventoryasset') return callback(null, []);
             callback(null, []);
         },
         Set(document, callback) {
-            savedAsset = document;
+            if (document.type === 'inventoryasset') savedAsset = document;
             callback(null);
-            finish();
         }
     };
     const pluginHandler = {
         parent: {
             db: database,
-            webserver: { meshes: { 'mesh//group-1': { name: 'Example Fleet' } }, wsagents: {} },
+            webserver: { meshes: { 'mesh//group-1': { name: 'Example Fleet' } }, wsagents: { [node._id]: {} } },
             config: { domains: { '': {} } }
         },
         registerPermissions() {},
         getAccessPermissions() { return Promise.resolve(() => true); }
     };
     const plugin = require('../inventory').inventory(pluginHandler);
-    plugin.hook_agentCoreIsStable({ dbNodeKey: node._id });
-    await Promise.race([
-        saved,
-        new Promise((resolve, reject) => setTimeout(() => reject(new Error('sync timed out')), 1000))
-    ]);
+    const response = await runRescan(plugin, 'default-domain-rescan');
+    assert.equal(response.ok, true);
     assert.equal(savedAsset.domain, '');
     assert.equal(savedAsset.type, 'inventoryasset');
     assert.equal(savedAsset.name, 'DEMO-LAP-042');
@@ -186,8 +196,6 @@ test('synchronization splits a node from a legacy placeholder-serial merge', asy
         } }
     };
     const saved = [];
-    let finish;
-    const completed = new Promise((resolve) => { finish = resolve; });
     const database = {
         Get(id, callback) {
             if (id === nodeId) return callback(null, [node]);
@@ -195,12 +203,13 @@ test('synchronization splits a node from a legacy placeholder-serial merge', asy
             callback(null, []);
         },
         GetAllTypeNoTypeField(type, domain, callback) {
+            if (type === 'node') return callback(null, [node]);
+            if (type === 'sysinfo') return callback(null, [sysinfo]);
             callback(null, type === 'inventoryasset' ? [legacyAsset] : []);
         },
         Set(document, callback) {
             saved.push(JSON.parse(JSON.stringify(document)));
             callback(null);
-            if (document._id !== legacyAsset._id) finish();
         }
     };
     const pluginHandler = {
@@ -209,8 +218,8 @@ test('synchronization splits a node from a legacy placeholder-serial merge', asy
         getAccessPermissions() { return Promise.resolve(() => true); }
     };
     const plugin = require('../inventory').inventory(pluginHandler);
-    plugin.hook_agentCoreIsStable({ dbNodeKey: nodeId });
-    await Promise.race([completed, new Promise((resolve, reject) => setTimeout(() => reject(new Error('split timed out')), 1000))]);
+    const response = await runRescan(plugin, 'legacy-split-rescan');
+    assert.equal(response.ok, true);
     const repairedLegacy = saved.find((item) => item._id === legacyAsset._id);
     const newAsset = saved.find((item) => item._id !== legacyAsset._id);
     assert.deepEqual(repairedLegacy.nodeids, [oldNodeId]);
@@ -243,8 +252,6 @@ test('legacy split never overwrites an existing asset whose id came from the rep
         } }
     };
     const saved = [];
-    let finish;
-    const completed = new Promise((resolve) => { finish = resolve; });
     const database = {
         Get(id, callback) {
             if (id === nodeId) return callback(null, [node]);
@@ -252,12 +259,13 @@ test('legacy split never overwrites an existing asset whose id came from the rep
             callback(null, []);
         },
         GetAllTypeNoTypeField(type, domain, callback) {
+            if (type === 'node') return callback(null, [node]);
+            if (type === 'sysinfo') return callback(null, [sysinfo]);
             callback(null, type === 'inventoryasset' ? [legacyAsset] : []);
         },
         Set(document, callback) {
             saved.push(JSON.parse(JSON.stringify(document)));
             callback(null);
-            if (saved.length === 2) finish();
         }
     };
     const pluginHandler = {
@@ -266,8 +274,8 @@ test('legacy split never overwrites an existing asset whose id came from the rep
         getAccessPermissions() { return Promise.resolve(() => true); }
     };
     const plugin = require('../inventory').inventory(pluginHandler);
-    plugin.hook_agentCoreIsStable({ dbNodeKey: nodeId });
-    await Promise.race([completed, new Promise((resolve, reject) => setTimeout(() => reject(new Error('collision-safe split timed out')), 1000))]);
+    const response = await runRescan(plugin, 'collision-safe-split-rescan');
+    assert.equal(response.ok, true);
 
     const repairedLegacy = saved.find((item) => item._id === legacyAsset._id);
     const newAsset = saved.find((item) => item._id !== legacyAsset._id);
@@ -342,7 +350,7 @@ test('manual peripherals support creation, CSV preview validation, workstation l
     assert.equal(records.has(created.id), false, 'confirmed deletion must not be restored');
 });
 
-test('agent synchronization never merges a workstation into a manual peripheral with the same serial', async () => {
+test('full synchronization never merges a workstation into a manual peripheral with the same serial', async () => {
     const node = { _id: 'node//device-2', domain: '', meshid: 'mesh//group-1', name: 'DEMO-LAP-002', users: [], agent: { id: 4, ver: 125 } };
     const sysinfo = {
         _id: `si${node._id}`, time: 1000,
@@ -355,19 +363,20 @@ test('agent synchronization never merges a workstation into a manual peripheral 
         assignment: { mode: 'unassigned', assignees: [], pending: [] }, history: []
     };
     const records = new Map([[peripheral._id, peripheral]]);
-    let finish;
-    const completed = new Promise((resolve) => { finish = resolve; });
     const database = {
         Get(id, callback) {
             if (id === node._id) return callback(null, [node]);
             if (id === `si${node._id}`) return callback(null, [sysinfo]);
             callback(null, records.has(id) ? [records.get(id)] : []);
         },
-        GetAllTypeNoTypeField(type, domain, callback) { callback(null, Array.from(records.values()).filter((record) => record.type === type)); },
+        GetAllTypeNoTypeField(type, domain, callback) {
+            if (type === 'node') return callback(null, [node]);
+            if (type === 'sysinfo') return callback(null, [sysinfo]);
+            callback(null, Array.from(records.values()).filter((record) => record.type === type));
+        },
         Set(document, callback) {
             records.set(document._id, JSON.parse(JSON.stringify(document)));
             callback(null);
-            if (document.nodeid === node._id) finish();
         }
     };
     const pluginHandler = {
@@ -375,8 +384,8 @@ test('agent synchronization never merges a workstation into a manual peripheral 
         registerPermissions() {}, getAccessPermissions() { return Promise.resolve(() => true); }
     };
     const plugin = require('../inventory').inventory(pluginHandler);
-    plugin.hook_agentCoreIsStable({ dbNodeKey: node._id });
-    await Promise.race([completed, new Promise((resolve, reject) => setTimeout(() => reject(new Error('sync timed out')), 1000))]);
+    const response = await runRescan(plugin, 'peripheral-collision-rescan');
+    assert.equal(response.ok, true);
     assert.equal(Array.from(records.values()).filter((record) => record.type === 'inventoryasset').length, 2);
     assert.equal(records.get(peripheral._id).nodeid, '');
     const workstation = Array.from(records.values()).find((asset) => asset.type === 'inventoryasset' && asset.assetKind !== 'peripheral');
@@ -427,7 +436,7 @@ test('manual workstation creation blocks identifiers already used by automatic i
     assert.equal(Array.from(records.values()).filter((record) => record.type === 'inventoryasset').length, 2);
 });
 
-test('an agent never merges into a manual workstation and both records receive a duplicate warning', async () => {
+test('full synchronization never merges into a manual workstation and both records receive a duplicate warning', async () => {
     const node = { _id: 'node//device-20', domain: '', meshid: 'mesh//group-1', name: 'DEMO-LAP-020', users: [], agent: { id: 4, ver: 126 } };
     const sysinfo = {
         _id: `si${node._id}`, time: 1000,
@@ -440,20 +449,20 @@ test('an agent never merges into a manual workstation and both records receive a
         assignment: { mode: 'unassigned', assignees: [], pending: [], initialized: true }, duplicateConflicts: [], history: []
     };
     const records = new Map([[manual._id, manual]]);
-    let finish;
-    const completed = new Promise((resolve) => { finish = resolve; });
     const database = {
         Get(id, callback) {
             if (id === node._id) return callback(null, [node]);
             if (id === `si${node._id}`) return callback(null, [sysinfo]);
             callback(null, records.has(id) ? [records.get(id)] : []);
         },
-        GetAllTypeNoTypeField(type, domain, callback) { callback(null, Array.from(records.values()).filter((record) => record.type === type)); },
+        GetAllTypeNoTypeField(type, domain, callback) {
+            if (type === 'node') return callback(null, [node]);
+            if (type === 'sysinfo') return callback(null, [sysinfo]);
+            callback(null, Array.from(records.values()).filter((record) => record.type === type));
+        },
         Set(document, callback) {
             records.set(document._id, JSON.parse(JSON.stringify(document)));
             callback(null);
-            const values = Array.from(records.values()).filter((record) => record.type === 'inventoryasset');
-            if (values.length === 2 && values.every((asset) => (asset.duplicateConflicts || []).length === 1)) finish();
         }
     };
     const pluginHandler = {
@@ -461,8 +470,8 @@ test('an agent never merges into a manual workstation and both records receive a
         registerPermissions() {}, getAccessPermissions() { return Promise.resolve(() => true); }
     };
     const plugin = require('../inventory').inventory(pluginHandler);
-    plugin.hook_agentCoreIsStable({ dbNodeKey: node._id });
-    await Promise.race([completed, new Promise((resolve, reject) => setTimeout(() => reject(new Error('duplicate reconciliation timed out')), 1000))]);
+    const response = await runRescan(plugin, 'manual-workstation-collision-rescan');
+    assert.equal(response.ok, true);
     assert.equal(Array.from(records.values()).filter((record) => record.type === 'inventoryasset').length, 2);
     assert.equal(records.get(manual._id).nodeid, '');
     const automatic = Array.from(records.values()).find((asset) => asset.source === 'automatic');
@@ -1164,7 +1173,7 @@ test('full synchronization restores inventory records hidden by a missing type f
     assert.equal(records.get('inventorymigration/type-field-v2').recovered, 1);
 });
 
-test('agent synchronization waits for type-field recovery before matching a workstation', async () => {
+test('full synchronization waits for type-field recovery before matching a workstation', async () => {
     const node = { _id: 'node//early-agent', type: 'node', domain: '', meshid: 'mesh//group-1', name: 'EARLY-PC', users: [] };
     const sysinfo = {
         _id: `si${node._id}`, type: 'sysinfo', domain: '', time: 1000,
@@ -1192,7 +1201,8 @@ test('agent synchronization waits for type-field recovery before matching a work
         registerPermissions() {}, getAccessPermissions() { return Promise.resolve(() => true); }
     };
     const plugin = require('../inventory').inventory(pluginHandler);
-    await plugin.hook_agentCoreIsStable({ dbNodeKey: node._id });
+    const response = await runRescan(plugin, 'type-field-recovery-rescan');
+    assert.equal(response.ok, true);
 
     const workstations = Array.from(records.values()).filter((record) => record.type === 'inventoryasset' && record.assetKind === 'workstation');
     assert.equal(workstations.length, 1);

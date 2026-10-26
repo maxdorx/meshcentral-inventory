@@ -814,23 +814,6 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
             return asset;
     }
 
-    async function syncNode(node, suppliedSysinfo, source, authoritativeUsers, suppliedLastConnectTime, deferDuplicateReconcile) {
-        // The default MeshCentral domain is the valid empty string.
-        if (!node || !node._id || node.domain === null || node.domain === undefined) return null;
-        if (inventoryMaintenanceActive) return null;
-        // Agent hooks can fire before the delayed startup scan. Do not let one
-        // recreate and overwrite a hidden record while the type-field recovery
-        // migration is still pending.
-        await recoverUntypedInventoryAssets();
-        // One queue per domain makes the read-match-create sequence atomic inside
-        // this MeshCentral process. This prevents two agents with the same
-        // serial/UUID from creating duplicate inventory records concurrently.
-        return withQueue(`domain:${node.domain}`, async () => {
-            const [assets, settings] = await Promise.all([dbAll('inventoryasset', node.domain), domainSettings(node.domain)]);
-            return syncNodeWithState(node, suppliedSysinfo, source, authoritativeUsers, suppliedLastConnectTime, deferDuplicateReconcile, createSyncState(assets), settings);
-        });
-    }
-
     async function scanDomain(domain, force) {
         if (inventoryMaintenanceActive) return null;
         await recoverUntypedInventoryAssets();
@@ -873,7 +856,7 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
             });
             for (const node of orderedNodes) {
                 if (!node || node.deleted === true || !node._id) continue;
-                await syncNodeWithState(node, sysinfoByNode.get(node._id) || null, 'synchronizer', false, lastConnectByNode.get(node._id), true, state, settings);
+                await syncNodeWithState(node, sysinfoByNode.get(node._id) || null, 'synchronizer', isOnline(node._id), lastConnectByNode.get(node._id), true, state, settings);
             }
 
             const activeNodeIds = new Set(nodes.filter((node) => node && !node.deleted).map((node) => node._id));
@@ -1628,28 +1611,6 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
             log('Unable to render inventory page', error);
             res.sendStatus(500);
         });
-    };
-
-    plugin.hook_agentCoreIsStable = function hookAgentCoreIsStable(agent) {
-        if (!agent || !agent.dbNodeKey) return;
-        return Promise.all([dbGet(agent.dbNodeKey), dbGet(`si${agent.dbNodeKey}`)])
-            .then(([node, sysinfo]) => syncNode(node, sysinfo, 'agent', true))
-            .catch((error) => log(`Agent synchronization failed for ${agent.dbNodeKey}`, error));
-    };
-
-    plugin.hook_processAgentData = function hookProcessAgentData(command, agent) {
-        if (!command || !agent || !agent.dbNodeKey) return;
-        if (command.action !== 'coreinfo' && command.action !== 'sysinfo') return;
-
-        return dbGet(agent.dbNodeKey).then((node) => {
-            if (!node) return null;
-            if (command.action === 'coreinfo') {
-                if (Array.isArray(command.users)) node.users = command.users;
-                if (Array.isArray(command.upnusers)) node.upnusers = command.upnusers;
-                if (typeof command.osdesc === 'string') node.osdesc = command.osdesc;
-            }
-            return syncNode(node, command.action === 'sysinfo' ? command.data : null, 'agent', command.action === 'coreinfo');
-        }).catch((error) => log(`Agent data hook failed for ${agent.dbNodeKey}`, error));
     };
 
     plugin.server_startup = function serverStartup() {

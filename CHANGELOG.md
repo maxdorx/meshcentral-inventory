@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.4.5 - 2026-10-26
+
+- Stop synchronizing inventory on agent connection, `coreinfo`, and `sysinfo` events to avoid destabilizing MeshCentral during agent activity.
+- Keep full synchronization at plugin startup, every six hours, and when an authorized user selects **Synchronize**.
+
 ## 1.4.4 - 2026-10-22
 
 - Include explicit `inventory/`, `inventory/lib/`, and `inventory/views/` directory entries in the release ZIP so fresh MeshCentral 1.3.0 installations can extract nested plugin files.
