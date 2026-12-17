@@ -241,7 +241,7 @@
     <section class="inv-detail" id="detail">
         <header class="inv-header">
             <div>
-                <h1 class="inv-title" id="detailTitle">Asset</h1>
+                <div class="inv-title fs-4 fw-bold" id="detailTitle">Asset</div>
                 <div class="inv-subtitle" id="detailSubtitle"></div>
             </div>
             <div class="inv-actions">
@@ -1137,11 +1137,38 @@
             'assignment.changed': 'Assignment changed',
             'identity.conflict': 'Hardware identity conflict',
             'node.missing': 'MeshCentral node missing',
-            'asset.updated': 'Inventory details updated'
+            'asset.updated': 'Inventory details updated',
+            'asset.restored': 'Record restored',
+            'asset.type-restored': 'Type restored',
+            'assignment.absent': 'Assigned user not signed in',
+            'assignment.account-ignored': 'Ignored account skipped',
+            'assignment.auto': 'Assigned automatically',
+            'assignment.cleared': 'Assignment cleared',
+            'assignment.dismissed': 'Review dismissed',
+            'assignment.manual': 'Assigned manually',
+            'assignment.replaced': 'Assignment replaced',
+            'assignment.returned': 'Assigned user returned',
+            'assignment.review': 'Assignment needs review',
+            'assignment.service-account-removed': 'Service account removed',
+            'assignment.shared': 'Marked as shared',
+            'identity.accepted': 'Hardware identity accepted',
+            'identity.kept': 'Hardware identity kept',
+            'identity.merge-repaired': 'Duplicate records repaired',
+            'lifecycle.changed': 'Status changed',
+            'node.linked': 'MeshCentral node linked',
+            'node.unlinked': 'MeshCentral node unlinked',
+            'peripheral.updated': 'Peripheral updated',
+            'workstation.created': 'Workstation created',
+            'workstation.duplicate-cleared': 'Duplicate cleared',
+            'workstation.duplicate-consolidated': 'Duplicates consolidated',
+            'workstation.duplicate-detected': 'Duplicate detected',
+            'workstation.updated': 'Workstation updated'
         };
+        // Actors are stored as MeshCentral user ids (user//name); people see the name.
+        function actorName(actor) { return value(actor, 'system').replace(/^user\/[^/]*\//, ''); }
         function historyLabel(action) {
             if (historyLabels[action]) return historyLabels[action];
-            return value(action, 'Inventory activity').replace(/[._-]+/g, ' ').replace(/\b\w/g, function (letter) { return letter.toUpperCase(); });
+            return value(action, 'Inventory activity').replace(/[._-]+/g, ' ').replace(/^\w/, function (letter) { return letter.toUpperCase(); });
         }
         if (!history.length) {
             container.appendChild(node('div', 'inv-muted', 'No audit events recorded.'));
@@ -1156,7 +1183,7 @@
             groupTitle.textContent = 'Hardware identity conflict · ' + conflictHistory.length + ' observations';
             group.appendChild(groupTitle);
             conflictHistory.forEach(function (entry) {
-                var nested = node('div', '', formatDate(entry.at) + ' · ' + value(entry.actor, 'system') + ' · ' + entry.details);
+                var nested = node('div', '', formatDate(entry.at) + ' · ' + actorName(entry.actor) + ' · ' + entry.details);
                 nested.style.marginTop = '7px';
                 group.appendChild(nested);
             });
@@ -1167,7 +1194,7 @@
             var item = node('div', 'inv-history-item');
             item.appendChild(node('div', 'inv-history-action', historyLabel(entry.action)));
             item.appendChild(node('div', '', entry.details));
-            item.appendChild(node('div', 'inv-muted', formatDate(entry.at) + ' · ' + value(entry.actor, 'system')));
+            item.appendChild(node('div', 'inv-muted', formatDate(entry.at) + ' · ' + actorName(entry.actor)));
             container.appendChild(item);
         });
     }

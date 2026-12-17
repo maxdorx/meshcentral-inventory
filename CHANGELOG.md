@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.4.7 - 2026-12-17
+
+- Remove the grey bar behind the asset name on detail pages; MeshCentral styles every top-level heading as a header bar.
+- Audit history shows plain labels for every event ("Assigned manually", "Workstation created") and the user name instead of the MeshCentral user ID.
+
 ## 1.4.6 - 2026-12-17
 
 - Follow MeshCentral's own look: the page uses MeshCentral's stylesheets, so headings, buttons, tables, dialogs and fonts match the classic or modern UI, the selected theme and night mode, including live theme changes.

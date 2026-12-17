@@ -58,6 +58,7 @@ Inventory and lifecycle management for MeshCentral workstations and peripherals.
 - Detects missing, stale, duplicate, and conflicting records.
 - Includes CSV peripheral import/export, permissions, and audit history.
 - Downloads and restores a full, validated Inventory backup.
+- Matches MeshCentral's classic or modern UI, including the selected theme and night mode.
 
 ## How it works
 
@@ -86,9 +87,9 @@ Inventory and lifecycle management for MeshCentral workstations and peripherals.
 
 ## Permissions
 
-- **View inventory** — view records within the user's MeshCentral scope.
-- **Manage inventory** — edit lifecycle, assignments, reviews, and manual records.
-- **Synchronize inventory** — run a full synchronization.
+- **View inventory**: view records within the user's MeshCentral scope.
+- **Manage inventory**: edit lifecycle, assignments, reviews, and manual records.
+- **Synchronize inventory**: run a full synchronization.
 
 Permissions are configured from the Inventory entry under **My Server → Plugins**.
 
