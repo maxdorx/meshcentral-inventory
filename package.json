@@ -1,6 +1,6 @@
 {
   "name": "meshcentral-asset-inventory",
-  "version": "1.4.7",
+  "version": "1.4.8",
   "private": true,
   "description": "Asset lifecycle and endpoint-user assignment plugin for MeshCentral",
   "main": "inventory.js",

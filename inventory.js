@@ -1634,7 +1634,27 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
         if (reviewTimer.unref) reviewTimer.unref();
     };
 
+
+    // MeshCentral 1.3.2's Plugin Permissions dialog (My Server > Plugins) has
+    // hard-coded light colours, so night mode shows light text on white. Map
+    // them to the theme's colours. Shared id: added once by whichever plugin loads first.
+    plugin.fixPermissionModal = function fixPermissionModal() {
+        if (!document.head || document.getElementById('PluginPermissionDialogFix')) return;
+        var style = document.createElement('style');
+        style.id = 'PluginPermissionDialogFix';
+        style.textContent = 'html[data-bs-theme] #pluginPermModal [style*="background:#fff"] { background: var(--bs-body-bg) !important; color: var(--bs-body-color) !important; }' +
+            ' html[data-bs-theme] #pluginPermModal [style*="background:#f8f9fa"] { background: var(--bs-tertiary-bg) !important; }' +
+            ' html[data-bs-theme] #pluginPermModal [style*="background:#eee"] { background: var(--bs-secondary-bg) !important; }' +
+            ' html[data-bs-theme] #pluginPermModal [style*="#dee2e6"] { border-color: var(--bs-border-color) !important; }' +
+            ' html[data-bs-theme] #pluginPermModal [style*="color:#666"] { color: var(--bs-secondary-color) !important; }' +
+            ' html:not([data-bs-theme]) body.night #pluginPermModal [style*="background:#fff"] { background: #2b2b2b !important; color: #ddd !important; }' +
+            ' html:not([data-bs-theme]) body.night #pluginPermModal [style*="background:#f8f9fa"], html:not([data-bs-theme]) body.night #pluginPermModal [style*="background:#eee"] { background: #383838 !important; }' +
+            ' html:not([data-bs-theme]) body.night #pluginPermModal [style*="color:#666"] { color: #aaa !important; }';
+        document.head.appendChild(style);
+    };
+
     plugin.onWebUIStartupEnd = function onWebUIStartupEnd() {
+        pluginHandler.inventory.fixPermissionModal();
         pluginHandler.inventory.installNavigation();
         try {
             var params = new URLSearchParams(window.location.search);
@@ -2045,6 +2065,7 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
 
     plugin.exports = [
         'onWebUIStartupEnd',
+        'fixPermissionModal',
         'installNavigation',
         'trackPluginFrame',
         'fitInventoryFrame',

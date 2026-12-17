@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.4.8 - 2026-12-17
+
+- Show a one-line description beside the Synchronize, More and Add buttons, as in ScriptTask, instead of an empty space under the heading.
+- Make MeshCentral's Plugin Permissions dialog (My Server > Plugins) readable in night mode. MeshCentral 1.3.2 draws it with fixed light colours; the plugin maps them to the theme's colours.
+
 ## 1.4.7 - 2026-12-17
 
 - Remove the grey bar behind the asset name on detail pages; MeshCentral styles every top-level heading as a header bar.

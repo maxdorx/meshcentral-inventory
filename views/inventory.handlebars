@@ -22,6 +22,7 @@
         .inv-tabbar { display: flex; gap: 12px; align-items: flex-end; justify-content: space-between; margin-bottom: 10px; }
         .inv-tabs { display: flex; flex: 0 0 auto; }
         .inv-tabbar .inv-actions { justify-content: flex-end; padding-bottom: 4px; margin-left: auto; }
+        .inv-tabbar > .inv-subtitle { align-self: center; }
         .inv-grid { display: flex; flex-wrap: wrap; align-items: stretch; gap: 6px; margin-bottom: 10px; }
         .inv-card { flex: 1 1 140px; display: flex; align-items: baseline; justify-content: space-between; gap: 10px; text-align: left; }
         .inv-card-value { margin: 0; font-weight: bold; font-size: 1.3em; }
@@ -137,6 +138,7 @@
                 <button class="inv-tab active" id="workstationsTab" type="button" role="tab" aria-selected="true">Workstations</button>
                 <button class="inv-tab" id="peripheralsTab" type="button" role="tab" aria-selected="false">Peripherals</button>
             </nav>
+            <div class="inv-subtitle inv-hidden" id="inventorySubtitle"></div>
             <div class="inv-actions">
                 <button class="inv-button" id="rescanButton" type="button">Synchronize</button>
                 <details class="inv-more" id="dashboardMoreMenu">
@@ -771,6 +773,9 @@
         var host = hostInventory();
         var shown = Boolean(host && host.setInventorySubMenu && host.setInventorySubMenu([{ id: 'workstations', label: 'Workstations' }, { id: 'peripherals', label: 'Peripherals' }], state.activeTab));
         byId('inventoryTabs').classList.toggle('inv-hidden', shown || boot.mode === 'device');
+        // With the tabs in MeshCentral's sub-menu, the row keeps a one-line description beside the buttons, as in ScriptTask.
+        byId('inventorySubtitle').textContent = state.activeTab === 'peripherals' ? 'Peripherals assigned to people and workstations.' : 'Workstations from MeshCentral agents and manual records.';
+        byId('inventorySubtitle').classList.toggle('inv-hidden', !shown);
     }
     function syncHostDetail() {
         var host = hostInventory();
