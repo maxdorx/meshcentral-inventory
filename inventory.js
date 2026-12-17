@@ -1634,94 +1634,29 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
         if (reviewTimer.unref) reviewTimer.unref();
     };
 
-    plugin.enforceModernUI = function enforceModernUI() {
-        function hideModeSwitches() {
-            // MeshCentral 1.2.5 exposes the Modern/Classic selector under this
-            // menu item in default3. Keep the theme selector itself available.
-            var modernToggle = document.getElementById('toggleModernUIMenuItem');
-            if (modernToggle) {
-                modernToggle.style.setProperty('display', 'none', 'important');
-                modernToggle.setAttribute('aria-hidden', 'true');
-            }
-
-            // These are Classic-only controls. Hiding them also prevents a
-            // visible flash if the redirect is delayed by a slow connection.
-            ['textnewui', 'uiMenuButton', 'uiViewButton7'].forEach(function (id) {
-                var element = document.getElementById(id);
-                if (element) element.style.setProperty('display', 'none', 'important');
-            });
-        }
-
-        function persistModernPreference(forceWrite) {
-            try {
-                if (typeof putstore === 'function') {
-                    // putstore does not transmit an unchanged local value. A
-                    // forced write is needed after the query-string bridge so
-                    // MeshCentral also saves the preference in userWebState.
-                    if (forceWrite && window.localStorage && window.localStorage.getItem('uiViewMode') === '3') {
-                        window.localStorage.removeItem('uiViewMode');
-                    }
-                    putstore('uiViewMode', 3);
-                    return true;
-                }
-            } catch (error) { /* Retry after the MeshCentral socket is ready. */ }
-            try {
-                if (window.localStorage) window.localStorage.setItem('uiViewMode', '3');
-            } catch (error) { /* Local storage can be disabled by the browser. */ }
-            return false;
-        }
-
-        hideModeSwitches();
-        var modern = document.getElementById('theme-stylesheet') != null;
-        var url;
-        try { url = new URL(window.location.href); } catch (error) { url = null; }
-
-        if (!modern) {
-            persistModernPreference(false);
-            if (url && url.searchParams.get('sitestyle') !== '3') {
-                url.searchParams.set('sitestyle', '3');
-                window.location.replace(url.pathname + url.search + url.hash);
-            }
-            return false;
-        }
-
-        var bridged = !!(url && url.searchParams.get('sitestyle') === '3');
-        var attempts = 0;
-        function finishPreferenceUpdate() {
-            hideModeSwitches();
-            if (persistModernPreference(bridged)) {
-                if (bridged && url) {
-                    url.searchParams.delete('sitestyle');
-                    if (typeof urlargs === 'object' && urlargs != null) delete urlargs.sitestyle;
-                    window.history.replaceState({}, document.title, url.pathname + url.search + url.hash);
-                }
-                return;
-            }
-            attempts++;
-            if (attempts < 40) window.setTimeout(finishPreferenceUpdate, 250);
-        }
-        finishPreferenceUpdate();
-
-        // Some menu contents are refreshed after startup. Keep only the UI
-        // mode selector hidden if MeshCentral recreates it.
-        try {
-            var observer = new MutationObserver(hideModeSwitches);
-            observer.observe(document.body, { childList: true, subtree: true });
-        } catch (error) { /* Static menus need no observer. */ }
-        return true;
-    };
-
     plugin.onWebUIStartupEnd = function onWebUIStartupEnd() {
-        if (pluginHandler.inventory.enforceModernUI() === false) return;
         pluginHandler.inventory.installNavigation();
         try {
             var params = new URLSearchParams(window.location.search);
-            var inventoryRoute = params.get('inventoryplugin') === '1' || params.has('inventorytab') || params.has('inventoryasset');
+            var lastPage43 = null;
+            try { lastPage43 = window.localStorage.getItem('meshcentral.page43plugin'); } catch (error) { /* Storage can be disabled. */ }
+            var otherMarker = function (mine) { return ['endpointsecurity', 'inventoryplugin', 'scripttaskplugin', 'inventorytab', 'inventoryasset'].some(function (name) { return name.indexOf(mine) !== 0 && params.has(name); }); };
+            var inventoryRoute = params.get('inventoryplugin') === '1' || params.has('inventorytab') || params.has('inventoryasset') || (lastPage43 === 'inventory' && !otherMarker('inventory'));
             if (params.get('viewmode') === '43' && inventoryRoute) {
                 // Preserve an explicitly opened asset only while restoring the
                 // same Inventory URL after a browser refresh.
                 pluginHandler.inventory.openInventory(true);
             }
+            // MeshCentral's sign-in redirect keeps viewmode=43 but drops each plugin's
+            // own URL parameter. The plugin that was open last reopens itself (see
+            // rememberPage43); the shared plugin page is never left empty.
+            if (params.get('viewmode') === '43') window.setTimeout(function () {
+                var frame = document.getElementById('p43iframe');
+                var current = -1;
+                try { current = xxcurrentView; } catch (error) { /* Host page state is best effort. */ }
+                if (current === 43 && frame && !frame.getAttribute('src') && typeof go === 'function') go(1);
+            }, 2500);
+
         } catch (error) { /* URL restoration is best effort. */ }
     };
 
@@ -1780,36 +1715,83 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
         }
     };
 
+    // Inventory is shown in MeshCentral's shared plugin page (43). While it is
+    // open, the page looks like a top-level page: no "My Server Plugins" header
+    // or My Server sub-menu, an "Inventory" heading styled like "My Devices",
+    // and the back button only on an asset's detail view. This is done with a
+    // class on <body> and one stylesheet, never by editing MeshCentral's
+    // elements, because other plugins on page 43 save and restore those.
     plugin.setInventoryHostChrome = function setInventoryHostChrome(enabled) {
-        var submenu = document.getElementById('ServerSubMenuSpan');
-        var content = document.getElementById('column_l');
-        if (enabled === true) {
-            if (submenu && !submenu.hasAttribute('data-inventory-original-display')) {
-                submenu.setAttribute('data-inventory-original-display', submenu.style.display || '');
-                submenu.setAttribute('data-inventory-original-display-priority', submenu.style.getPropertyPriority('display') || '');
-            }
-            if (submenu) submenu.style.setProperty('display', 'none', 'important');
-            if (content && !content.hasAttribute('data-inventory-original-room4submenu')) {
-                content.setAttribute('data-inventory-original-room4submenu', content.classList.contains('room4submenu') ? '1' : '0');
-            }
-            if (content) content.classList.remove('room4submenu');
-            return;
+        if (!document.body) return;
+        if (!document.getElementById('InventoryHostStyle')) {
+            var style = document.createElement('style');
+            style.id = 'InventoryHostStyle';
+            style.textContent = 'body.inventory-page #p43 > h1:not([id$="Title"]), body.inventory-page #ServerSubMenuSpan, body.inventory-page:not(.inventory-detail) #p43BackButton { display: none !important; }' +
+                ' body:not(.inventory-page) #InventorySubMenuSpan, body:not(.inventory-page) #p43InventoryTitle { display: none !important; } #InventorySubMenuSpan td.topbar_td { padding-left: 8px; padding-right: 8px; }';
+            document.head.appendChild(style);
         }
-        if (submenu && submenu.hasAttribute('data-inventory-original-display')) {
-            var display = submenu.getAttribute('data-inventory-original-display');
-            var priority = submenu.getAttribute('data-inventory-original-display-priority') || '';
-            if (display) submenu.style.setProperty('display', display, priority);
-            else submenu.style.removeProperty('display');
-            submenu.removeAttribute('data-inventory-original-display');
-            submenu.removeAttribute('data-inventory-original-display-priority');
+        var page = document.getElementById('p43');
+        if (page && !document.getElementById('p43InventoryTitle')) {
+            var modern = Boolean(document.getElementById('theme-stylesheet'));
+            var title = document.createElement(modern ? 'div' : 'h1');
+            title.id = 'p43InventoryTitle';
+            if (modern) title.className = 'fs-4 fw-bold';
+            title.textContent = 'Inventory';
+            page.insertBefore(title, document.getElementById('p43iframe'));
         }
-        if (content && content.hasAttribute('data-inventory-original-room4submenu')) {
-            content.classList.toggle('room4submenu', content.getAttribute('data-inventory-original-room4submenu') === '1');
-            content.removeAttribute('data-inventory-original-room4submenu');
+        document.body.classList.toggle('inventory-page', enabled === true);
+        if (enabled !== true) document.body.classList.remove('inventory-detail');
+    };
+
+    // Called by the Inventory page when an asset's detail view opens or closes.
+    plugin.setInventoryDetail = function setInventoryDetail(open) {
+        if (document.body) document.body.classList.toggle('inventory-detail', open === true);
+    };
+
+    // Workstations and Peripherals appear in a sub-menu row under the main
+    // menu, built like MeshCentral's own sub-menus.
+    plugin.setInventorySubMenu = function setInventorySubMenu(tabs, active) {
+        var span = document.getElementById('InventorySubMenuSpan');
+        var server = document.getElementById('ServerSubMenuSpan');
+        if (!span) {
+            if (!server || !server.parentNode) return false;
+            span = document.createElement('div');
+            span.id = 'InventorySubMenuSpan';
+            span.innerHTML = '<table cellpadding="0" cellspacing="0" class="style1"><tr></tr></table>';
+            server.parentNode.insertBefore(span, server.nextSibling);
         }
+        var row = span.querySelector('tr');
+        while (row.firstChild) row.removeChild(row.firstChild);
+        (tabs || []).forEach(function (tab) {
+            var cell = document.createElement('td');
+            cell.tabIndex = 0;
+            cell.className = 'topbar_td ' + (tab.id === active ? 'style3sel' : 'style3x');
+            cell.textContent = tab.label;
+            var select = function () {
+                try { document.getElementById('p43iframe').contentWindow.InventoryApp.selectTab(tab.id); } catch (error) { /* Frame not ready. */ }
+            };
+            cell.onmouseup = select;
+            cell.onkeypress = function (event) { if (event.key === 'Enter') select(); };
+            row.appendChild(cell);
+        });
+        var end = document.createElement('td');
+        end.className = 'topbar_td_end style3';
+        end.innerHTML = '&nbsp;';
+        row.appendChild(end);
+        span.style.display = tabs && tabs.length ? '' : 'none';
+        window.setTimeout(function () { pluginHandler.inventory.fitInventoryFrame(true); }, 0);
+        return true;
     };
 
     plugin.setInventorySelected = function setInventorySelected(enabled) {
+        if (enabled === true) {
+            ['MyDevices', 'MyAccount', 'MyEvents', 'MyFiles', 'MyUsers', 'MyServer', 'ScriptTask', 'EndpointSecurity'].forEach(function (name) {
+                var m = document.getElementById('MainMenu' + name);
+                if (m) m.classList.remove('fullselect', 'semiselect', 'style3sel');
+                var l = document.getElementById('LeftMenu' + name);
+                if (l) l.classList.remove('lbbuttonsel', 'lbbuttonsel2', 'active');
+            });
+        }
         var top = document.getElementById('MainMenuInventory');
         if (top) {
             top.classList.toggle('style3sel', enabled === true);
@@ -1836,54 +1818,30 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
         return false;
     };
 
+    // The back button returns from an asset's detail view to the list.
     plugin.setInventoryHeading = function setInventoryHeading(enabled) {
-        var title = document.getElementById('p43title');
-        var heading = title && title.parentNode;
         var back = document.querySelector('#p43BackButton .backButton');
-        if (!heading) return;
+        if (!back) return;
         if (enabled) {
-            if (!heading.hasAttribute('data-inventory-original-heading')) {
-                heading.setAttribute('data-inventory-original-heading', heading.innerHTML);
-                heading.setAttribute('data-inventory-original-style', heading.getAttribute('style') || '');
+            if (!back.hasAttribute('data-inventory-original-mouseup')) {
+                back.setAttribute('data-inventory-original-mouseup', back.getAttribute('onmouseup') || '');
+                back.setAttribute('data-inventory-original-keypress', back.getAttribute('onkeypress') || '');
             }
-            heading.textContent = '';
-            heading.style.fontSize = '30px';
-            heading.style.lineHeight = '1.2';
-            heading.style.marginTop = '0';
-            heading.style.marginBottom = '0';
-            var inventoryTitle = document.createElement('span');
-            inventoryTitle.id = 'p43title';
-            inventoryTitle.textContent = 'Inventory';
-            heading.appendChild(inventoryTitle);
-            if (back) {
-                if (!back.hasAttribute('data-inventory-original-mouseup')) {
-                    back.setAttribute('data-inventory-original-mouseup', back.getAttribute('onmouseup') || '');
-                    back.setAttribute('data-inventory-original-keypress', back.getAttribute('onkeypress') || '');
-                }
-                back.removeAttribute('onmouseup');
-                back.removeAttribute('onkeypress');
-                back.onmouseup = function (event) { return pluginHandler.inventory.inventoryBack(event); };
-                back.onkeypress = function (event) {
-                    if (event.key === 'Enter') return pluginHandler.inventory.inventoryBack(event);
-                };
-            }
-        } else if (heading.hasAttribute('data-inventory-original-heading')) {
-            heading.innerHTML = heading.getAttribute('data-inventory-original-heading');
-            heading.removeAttribute('data-inventory-original-heading');
-            var originalStyle = heading.getAttribute('data-inventory-original-style');
-            if (originalStyle) heading.setAttribute('style', originalStyle);
-            else heading.removeAttribute('style');
-            heading.removeAttribute('data-inventory-original-style');
-            if (back && back.hasAttribute('data-inventory-original-mouseup')) {
-                var originalMouseup = back.getAttribute('data-inventory-original-mouseup');
-                var originalKeypress = back.getAttribute('data-inventory-original-keypress');
-                back.onmouseup = null;
-                back.onkeypress = null;
-                if (originalMouseup) back.setAttribute('onmouseup', originalMouseup); else back.removeAttribute('onmouseup');
-                if (originalKeypress) back.setAttribute('onkeypress', originalKeypress); else back.removeAttribute('onkeypress');
-                back.removeAttribute('data-inventory-original-mouseup');
-                back.removeAttribute('data-inventory-original-keypress');
-            }
+            back.removeAttribute('onmouseup');
+            back.removeAttribute('onkeypress');
+            back.onmouseup = function (event) { return pluginHandler.inventory.inventoryBack(event); };
+            back.onkeypress = function (event) {
+                if (event.key === 'Enter') return pluginHandler.inventory.inventoryBack(event);
+            };
+        } else if (back.hasAttribute('data-inventory-original-mouseup')) {
+            var originalMouseup = back.getAttribute('data-inventory-original-mouseup');
+            var originalKeypress = back.getAttribute('data-inventory-original-keypress');
+            back.onmouseup = null;
+            back.onkeypress = null;
+            if (originalMouseup) back.setAttribute('onmouseup', originalMouseup); else back.removeAttribute('onmouseup');
+            if (originalKeypress) back.setAttribute('onkeypress', originalKeypress); else back.removeAttribute('onkeypress');
+            back.removeAttribute('data-inventory-original-mouseup');
+            back.removeAttribute('data-inventory-original-keypress');
         }
     };
 
@@ -2009,6 +1967,7 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
             } catch (error) { /* URL cleanup is best effort. */ }
         }
         pluginHandler.inventory.setInventoryUrlMarker(true);
+        try { window.localStorage.setItem('meshcentral.page43plugin', 'inventory'); } catch (error) { /* Storage can be disabled. */ }
         var frame = document.getElementById('p43iframe');
         var source = frame ? (frame.getAttribute('src') || '') : '';
         var inventoryApp = null;
@@ -2086,13 +2045,14 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
 
     plugin.exports = [
         'onWebUIStartupEnd',
-        'enforceModernUI',
         'installNavigation',
         'trackPluginFrame',
         'fitInventoryFrame',
         'setInventoryHostChrome',
         'setInventoryUrlMarker',
         'setInventoryHeading',
+        'setInventoryDetail',
+        'setInventorySubMenu',
         'setInventorySelected',
         'inventoryBack',
         'goPageStart',

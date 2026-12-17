@@ -45,7 +45,7 @@ test('server plugin loads and registers the expected permissions', () => {
     assert.ok(plugin.exports.includes('setInventorySelected'));
     assert.ok(plugin.exports.includes('setInventoryHostChrome'));
     assert.ok(plugin.exports.includes('inventoryBack'));
-    assert.ok(plugin.exports.includes('enforceModernUI'));
+    assert.ok(!plugin.exports.includes('enforceModernUI'));
     assert.ok(plugin.exports.includes('trackPluginFrame'));
 });
 
@@ -1291,7 +1291,7 @@ test('dashboard actions share the inventory tab row, settings use a modal, and d
     assert.match(view, /id="closeSettingsModal"/);
     assert.match(view, /id="cancelSettings"/);
     assert.match(view, /function openSettingsModal\(\)/);
-    assert.match(view, /\.inv-modal-backdrop \{[^}]*inset: 0 0 66px/s);
+    assert.match(view, /\.inv-modal-backdrop, \.inv-modal-backdrop\.modal \{[^}]*inset: 0;/s);
     assert.doesNotMatch(view, /id="backToInventoryButton"/);
     assert.match(view, /id="activityIndicator"/);
     assert.match(view, /Synchronizing devices… This can take a few minutes\./);
@@ -1494,16 +1494,15 @@ test('custom navigation clears all modern and classic selected-state classes', (
     assert.match(server, /classList\.remove\('style3sel', 'fullselect', 'semiselect'\)/);
 });
 
-test('enabled plugin enforces modern UI while preserving modern theme selection', () => {
+test('plugin works in the UI the user picks and follows its theme', () => {
     const server = fs.readFileSync(path.join(root, 'inventory.js'), 'utf8');
     const template = fs.readFileSync(path.join(root, 'views', 'inventory.handlebars'), 'utf8');
-    assert.match(server, /putstore\('uiViewMode', 3\)/);
-    assert.match(server, /searchParams\.set\('sitestyle', '3'\)/);
-    assert.match(server, /toggleModernUIMenuItem/);
+    assert.doesNotMatch(server, /uiViewMode|sitestyle|toggleModernUIMenuItem/, 'no forced modern UI');
     assert.match(template, /getElementById\('theme-stylesheet'\)/);
-    assert.match(template, /--bs-primary/);
-    assert.match(template, /addEventListener\('load', syncTheme\)/);
-    assert.match(template, /contrast\(accentCandidates\[candidateIndex\], background\) >= 3/);
+    // The page copies MeshCentral's own stylesheets and follows its theme.
+    assert.match(template, /querySelectorAll\('head link\[rel~="stylesheet"\], head style'\)/);
+    assert.match(template, /observe\(theme, \{ attributes: true, attributeFilter: \['href'\] \}\)/);
+    assert.doesNotMatch(template, /--inv-accent|--inv-fg/, 'no palette of its own');
 });
 
 test('main Inventory navigation clears stale asset detail while refresh restoration preserves it', () => {
@@ -1515,46 +1514,37 @@ test('main Inventory navigation clears stale asset detail while refresh restorat
     assert.match(template, /showDashboard: function \(\)/);
 });
 
-test('Inventory hides the host My Server submenu and restores its prior layout', () => {
+test('Inventory page chrome uses a body class and one stylesheet, not edits to MeshCentral elements', () => {
     const previousDocument = global.document;
-    function element(options) {
-        const attributes = new Map();
-        const classes = new Set((options.classes || '').split(/\s+/).filter(Boolean));
-        const style = {
-            display: options.display || '', priority: '',
-            setProperty(name, value, priority) { if (name === 'display') { this.display = value; this.priority = priority || ''; } },
-            removeProperty(name) { if (name === 'display') { this.display = ''; this.priority = ''; } },
-            getPropertyPriority(name) { return name === 'display' ? this.priority : ''; }
-        };
-        return {
-            style,
-            classList: {
-                contains(name) { return classes.has(name); },
-                remove(name) { classes.delete(name); },
-                toggle(name, enabled) { if (enabled) classes.add(name); else classes.delete(name); }
-            },
-            hasAttribute(name) { return attributes.has(name); },
-            setAttribute(name, value) { attributes.set(name, String(value)); },
-            getAttribute(name) { return attributes.has(name) ? attributes.get(name) : null; },
-            removeAttribute(name) { attributes.delete(name); }
-        };
-    }
-    const submenu = element({ display: 'block' });
-    const content = element({ classes: 'room4submenu' });
+    const classes = new Set(['night']);
+    const appended = [];
+    const page = { insertBefore(node) { appended.push(node); } };
     try {
-        global.document = { getElementById(id) { return id === 'ServerSubMenuSpan' ? submenu : (id === 'column_l' ? content : null); } };
-        const pluginHandler = {
-            parent: { db: {}, webserver: {}, config: { domains: { '': {} } } },
-            registerPermissions() {}
+        global.document = {
+            body: { classList: { toggle(name, on) { if (on) classes.add(name); else classes.delete(name); }, remove(name) { classes.delete(name); }, contains(name) { return classes.has(name); } } },
+            head: { appendChild(node) { appended.push(node); } },
+            createElement(tag) { return { tagName: tag, id: '', className: '', textContent: '' }; },
+            getElementById(id) {
+                if (id === 'p43') return page;
+                return appended.find((node) => node.id === id) || null;
+            }
         };
+        const pluginHandler = { parent: { db: {}, webserver: {}, config: { domains: { '': {} } } }, registerPermissions() {} };
         const plugin = require('../inventory').inventory(pluginHandler);
         plugin.setInventoryHostChrome(true);
-        assert.equal(submenu.style.display, 'none');
-        assert.equal(submenu.style.priority, 'important');
-        assert.equal(content.classList.contains('room4submenu'), false);
+        assert.ok(classes.has('inventory-page'));
+        const style = appended.find((node) => node.id === 'InventoryHostStyle');
+        assert.match(style.textContent, /body\.inventory-page #p43 > h1/);
+        assert.match(style.textContent, /body\.inventory-page #ServerSubMenuSpan/);
+        assert.match(style.textContent, /body\.inventory-page:not\(\.inventory-detail\) #p43BackButton/);
+        assert.equal(appended.find((node) => node.id === 'p43InventoryTitle').textContent, 'Inventory');
+        plugin.setInventoryDetail(true);
+        assert.ok(classes.has('inventory-detail'));
         plugin.setInventoryHostChrome(false);
-        assert.equal(submenu.style.display, 'block');
-        assert.equal(content.classList.contains('room4submenu'), true);
+        assert.equal(classes.has('inventory-page'), false);
+        assert.equal(classes.has('inventory-detail'), false);
+        assert.ok(classes.has('night'), 'MeshCentral classes are untouched');
+        assert.equal(appended.filter((node) => node.id === 'InventoryHostStyle').length, 1);
     } finally {
         global.document = previousDocument;
     }
@@ -1704,7 +1694,6 @@ test('shared plugin page restores Inventory safely and clears its state for anot
     assert.match(server, /source\.indexOf\('pin=inventory'\) < 0/);
     assert.match(server, /delete urlargs\.inventoryasset/);
     assert.match(server, /delete urlargs\.inventorytab/);
-    assert.match(server, /delete urlargs\.sitestyle/);
     const template = fs.readFileSync(path.join(root, 'views', 'inventory.handlebars'), 'utf8');
     assert.match(template, /window\.parent\.urlargs\.inventoryasset/);
     assert.match(template, /window\.parent\.urlargs\.inventorytab/);

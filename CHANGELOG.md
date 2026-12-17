@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.4.6 - 2026-12-17
+
+- Follow MeshCentral's own look: the page uses MeshCentral's stylesheets, so headings, buttons, tables, dialogs and fonts match the classic or modern UI, the selected theme and night mode, including live theme changes.
+- Stop forcing the modern UI. Inventory works in both the classic and modern UI, and the Modern/Classic switch is available again. A preference saved by earlier versions is left as it is.
+- Show a single **Inventory** heading in place of "My Server Plugins - Inventory"; Workstations and Peripherals appear in a MeshCentral sub-menu row. The back button appears only on asset details.
+- Reopen Inventory after sign-in when it was the last plugin page open, and open My Devices if the plugin page would otherwise be blank.
+- Keep dialog titles and buttons visible; only the form scrolls.
+
 ## 1.4.5 - 2026-10-26
 
 - Stop synchronizing inventory on agent connection, `coreinfo`, and `sysinfo` events to avoid destabilizing MeshCentral during agent activity.
