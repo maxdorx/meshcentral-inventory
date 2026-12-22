@@ -78,7 +78,7 @@ window.hostPage = (function () {
         .inv-dashboard:not(.auditing) .inv-audit, .inv-dashboard.auditing #summaryCards, .inv-dashboard.auditing #assetToolbar, .inv-dashboard.auditing #activeFilters,
         .inv-dashboard.auditing #reviewTools, .inv-dashboard.auditing #assetTable { display: none !important; }
         #auditTable tbody tr:not(.can-open) { cursor: default; }
-        .inv-table.fit #auditRows td:last-child { white-space: normal; min-width: 260px; overflow-wrap: anywhere; }
+        .inv-table.fit #auditRows td:last-child { white-space: normal; min-width: 260px; padding-right: 16px; overflow-wrap: anywhere; }
         .inv-tabbar { display: flex; gap: 12px; align-items: flex-end; justify-content: space-between; margin-bottom: 10px; }
         .inv-tabs { display: flex; flex: 0 0 auto; }
         .inv-tabbar .inv-actions { justify-content: flex-end; padding-bottom: 4px; margin-left: auto; }
@@ -123,7 +123,7 @@ window.hostPage = (function () {
         .inv-empty { padding: 30px 12px; text-align: center; }
         .inv-loading .inv-dashboard, .inv-loading .inv-detail { pointer-events: none; }
         .inv-detail { display: none; }
-        .inv-detail.open { display: block; height: 100%; overflow: auto; overscroll-behavior: contain; padding-bottom: 16px; }
+        .inv-detail.open { display: block; height: 100%; overflow: auto; overscroll-behavior: contain; padding: 0 16px 16px 0; } /* Room for scroll bars that lie over the page. */
         .inv-detail > .inv-header { margin: 0 0 10px; }
         .inv-dashboard.hidden { display: none; }
         .inv-detail-grid { display: grid; grid-template-columns: minmax(320px, 1fr) minmax(320px, 1fr); gap: 0 20px; }
@@ -139,6 +139,11 @@ window.hostPage = (function () {
         .inv-field label { font-size: .9em; }
         .inv-user { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 0; }
         .inv-user-actions { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+        .inv-button { white-space: nowrap; }
+        .inv-user > :first-child { min-width: 0; overflow-wrap: anywhere; }
+        .inv-user > .inv-user-actions { flex: 0 0 auto; max-width: 65%; }
+        #manualAssignment .inv-user-actions { flex-wrap: nowrap; }
+        #manualAssignee { flex: 1 1 auto; min-width: 0; }
         .inv-more { position: relative; }
         .inv-more > summary { list-style: none; }
         .inv-more > summary::-webkit-details-marker { display: none; }
@@ -940,6 +945,7 @@ window.hostPage = (function () {
     }
 
     function hasIdentity(asset) { return Boolean(value(asset.identity && asset.identity.serial) || value(asset.identity && asset.identity.uuid)); }
+    function hasHardwareDetails(asset) { return Boolean(asset.automatic && asset.automatic.sysinfoTime); }
     function reviewedEntry(asset, reason) { return (asset.reviewed || []).find(function (item) { return item.reason === reason; }); }
 
     // Open review reasons. `clearable` ones can be marked as reviewed; the
@@ -955,7 +961,7 @@ window.hostPage = (function () {
         if (conflicts.some(function (item) { return item.kind === 'duplicate-match'; })) add('identity-duplicate-match', 'Hardware identity conflict', true);
         if ((asset.duplicateConflicts || []).length > 0) add('duplicate-asset', 'Possible duplicate asset', true);
         if (Number(asset.linkedNodeCount) > 1) add('multiple-records', 'Multiple MeshCentral records (' + asset.linkedNodeCount + ')', true);
-        if (!isManualWorkstation(asset) && !isPeripheral(asset) && !hasIdentity(asset)) add('identity-missing', 'Hardware identity unavailable', true);
+        if (!isManualWorkstation(asset) && !isPeripheral(asset) && !hasIdentity(asset)) add('identity-missing', hasHardwareDetails(asset) ? 'Hardware identity unavailable' : 'No hardware details received', true);
         var labels = {
             'stale-device': 'Agent stale',
             'node-missing': 'MeshCentral node missing',
@@ -1378,7 +1384,9 @@ window.hostPage = (function () {
             }
         }
         if (!isManualWorkstation(asset) && !isPeripheral(asset) && !value(asset.identity && asset.identity.serial) && !value(asset.identity && asset.identity.uuid)) {
-            review.appendChild(reviewLine(asset, 'identity-missing', 'Hardware identity unavailable: this device has neither a valid serial number nor UUID, so a replacement MeshCentral node cannot be matched automatically.'));
+            review.appendChild(reviewLine(asset, 'identity-missing', hasHardwareDetails(asset)
+                ? 'This computer reports no valid serial number or UUID. If its agent is reinstalled, Inventory cannot tell that it is the same computer.'
+                : 'MeshCentral has not received any hardware details from this device.' + (asset.automatic.lastSeen ? ' Last seen ' + formatDate(asset.automatic.lastSeen) + '.' : '') + ' They are added when the device is online and has sent them.'));
         }
         renderConditionReviews(asset);
     }

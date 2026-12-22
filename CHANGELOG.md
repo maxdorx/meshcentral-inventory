@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.4.16 - 2026-12-23
+
+- Buttons on the workstation page stay on one line and are no longer covered by the scroll bar.
+- **Needs review** now separates devices that never sent hardware details ("No hardware details received") from computers without a valid serial number or UUID.
+
 ## 1.4.15 - 2026-12-23
 
 - "INVALID" and similar placeholder text is no longer accepted as a serial number or UUID. Computers whose firmware reports it were combined into one record.
