@@ -91,6 +91,8 @@ Inventory and lifecycle management for MeshCentral workstations and peripherals.
 - **Manage inventory**: full access to Inventory: add and change workstations and peripherals, assignments and reviews, delete older MeshCentral records (this also needs MeshCentral's **Uninstall Agent / Delete Device** right for the device), restore archived records, synchronize, change Inventory settings, and back up or restore Inventory. A backup contains every Inventory record, including devices outside the user's device groups, so grant this only to people you trust with all of them.
 - **Synchronize inventory**: only run a full synchronization.
 
+The **Audit log** tab needs **Manage inventory** and lists changes to all records, including devices outside the user's device groups. The log is not part of an Inventory backup and restoring a backup does not change it.
+
 Workstations added by hand are visible to everyone who can view Inventory. Workstations with an agent follow the user's MeshCentral device groups.
 
 Permissions are configured from the Inventory entry under **My Server → Plugins**.

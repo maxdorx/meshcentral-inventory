@@ -58,7 +58,7 @@ test('manual deletion is allowed only after the MeshCentral node is confirmed mi
     };
     const database = {
         Get(id, callback) { callback(null, id === assetId ? [asset] : []); },
-        Set() {},
+        Set(document, callback) { callback(null); },
         Remove(id, callback) { removed = id; callback(null); },
         GetAllTypeNoTypeField(type, domain, callback) { callback(null, []); }
     };
@@ -221,7 +221,7 @@ test('synchronization splits a node from a legacy placeholder-serial merge', asy
     const response = await runRescan(plugin, 'legacy-split-rescan');
     assert.equal(response.ok, true);
     const repairedLegacy = saved.find((item) => item._id === legacyAsset._id);
-    const newAsset = saved.find((item) => item._id !== legacyAsset._id);
+    const newAsset = saved.find((item) => item.type === 'inventoryasset' && item._id !== legacyAsset._id);
     assert.deepEqual(repairedLegacy.nodeids, [oldNodeId]);
     assert.deepEqual(repairedLegacy.assignment.pending, []);
     assert.ok(repairedLegacy.history.some((item) => item.action === 'identity.merge-repaired'));
@@ -278,7 +278,7 @@ test('legacy split never overwrites an existing asset whose id came from the rep
     assert.equal(response.ok, true);
 
     const repairedLegacy = saved.find((item) => item._id === legacyAsset._id);
-    const newAsset = saved.find((item) => item._id !== legacyAsset._id);
+    const newAsset = saved.find((item) => item.type === 'inventoryasset' && item._id !== legacyAsset._id);
     assert.ok(repairedLegacy, 'the original asset must still be saved under its original id');
     assert.ok(newAsset, 'the split hardware must receive a different id');
     assert.deepEqual(repairedLegacy.nodeids, [oldNodeId]);
@@ -729,7 +729,8 @@ test('full synchronization loads the inventory collection once for all nodes', a
     });
 
     assert.equal(response.ok, true);
-    assert.equal(inventoryReads, 1);
+    // Once for the scan, and once to add existing history to the audit log.
+    assert.equal(inventoryReads, 2);
     assert.equal(new Set(saved.map((asset) => asset.nodeid).filter(Boolean)).size, 3);
     const savedPeripheral = saved.find((asset) => asset._id === linkedPeripheral._id);
     assert.equal(savedPeripheral.scope.kind, 'mesh');
@@ -1347,6 +1348,58 @@ test('reviews can be cleared and older MeshCentral records deleted, within the u
     assert.ok(records.get('inventoryasset//pc').history.some((item) => item.action === 'node.removed' && item.actor === 'user//manager'));
 });
 
+test('the audit log keeps changes, settings and deletions, and needs Manage inventory', async () => {
+    const records = new Map([['inventoryasset//pc', {
+        _id: 'inventoryasset//pc', type: 'inventoryasset', domain: '', assetKind: 'workstation', source: 'automatic', nodeid: 'node//gone', nodeids: ['node//gone'], meshid: 'mesh//one', name: 'PC-9', status: 'Available',
+        identity: { serial: 'SERIAL-9', uuid: '' }, automatic: { nodeExists: false }, manual: { assetTag: 'TAG-9' }, assignment: { mode: 'single', assignees: [{ id: 'kim', display: 'kim' }], pending: [] }, reviews: [],
+        history: [{ at: Date.now() - 5 * 86400000, actor: 'agent', action: 'assignment.auto', details: 'Automatically assigned to kim' }]
+    }]]);
+    const database = {
+        Get(id, callback) { callback(null, records.has(id) ? [JSON.parse(JSON.stringify(records.get(id)))] : []); },
+        GetAll(callback) { callback(null, [...records.values()]); },
+        GetAllTypeNoTypeField(type, domain, callback) { callback(null, [...records.values()].filter((record) => record.type === type).map((record) => JSON.parse(JSON.stringify(record)))); },
+        Set(document, callback) { records.set(document._id, JSON.parse(JSON.stringify(document))); callback(null); }, Remove(id, callback) { records.delete(id); callback(null); }
+    };
+    let granted = ['can_view', 'can_manage'];
+    const plugin = require('../inventory').inventory({
+        parent: { db: database, webserver: { GetAllMeshIdWithRights: () => ['mesh//one'], meshes: {}, wsagents: {} }, config: { domains: { '': {} } } },
+        registerPermissions() {}, getAccessPermissions: () => Promise.resolve((name) => name === '_ALL_' ? granted : granted.includes(name))
+    });
+    const session = { domain: { id: '' }, user: { _id: 'user//sam', domain: '', siteadmin: 0 }, ws: { send(message) { session.response(JSON.parse(message)); } } };
+    const invoke = (pluginaction, extra) => new Promise((resolve) => { session.response = resolve; plugin.serveraction({ requestId: 'r', pluginaction, ...extra }, session); });
+    const pc = { assetId: 'inventoryasset//pc' };
+
+    assert.equal((await invoke('update', { ...pc, changes: { status: 'In Repair', location: 'Lab', notes: 'secret note' } })).ok, true);
+    assert.equal((await invoke('settings-update', { settings: { mode: 'disabled', days: 30, ignoredUsers: ['svc'], auditDays: 730 } })).ok, true);
+    assert.equal((await invoke('settings-update', { settings: { mode: 'disabled', days: 30, auditDays: 3 } })).ok, false);
+    const backup = (await invoke('backup-export')).result.backup;
+    assert.equal(backup.records.some((record) => record._id.startsWith('inventoryaudit')), false, 'the backup leaves out the log');
+    assert.equal((await invoke('delete', { ...pc, confirm: true })).ok, true);
+    assert.equal(records.has('inventoryasset//pc'), false);
+
+    let result = (await invoke('audit-list', { by: 'users' })).result;
+    assert.deepEqual(result.entries.map((item) => [item.action, item.details]).reverse(), [
+        ['lifecycle.changed', 'Status: Available \u2192 In Repair; Location: empty \u2192 Lab; Notes changed'],
+        ['settings.changed', 'Stale detection: follows MeshCentral \u2192 off; Ignored accounts added: svc; Audit log kept: 365 days \u2192 730 days'],
+        ['backup.downloaded', `${backup.recordCount} records`],
+        ['asset.deleted', 'Deleted workstation; Serial number: SERIAL-9; Asset tag: TAG-9; Assigned to: kim']
+    ]);
+    assert.deepEqual(result.users, ['user//sam']);
+    result = (await invoke('audit-list', { search: 'PC-9', by: 'automatic', request: 7 })).result;
+    assert.ok(result.entries.some((item) => item.details === 'Automatically assigned to kim' && item.deleted), 'history from before the log stays after deletion');
+    assert.equal(result.request, 7);
+
+    assert.equal((await invoke('backup-restore', { backup, confirm: 'RESTORE INVENTORY' })).ok, true);
+    result = (await invoke('audit-list', {})).result;
+    assert.equal(result.entries[0].action, 'backup.restored', JSON.stringify(result.entries[0]));
+    assert.ok(result.entries.some((item) => item.action === 'asset.deleted'), 'a restore does not change the log');
+    assert.equal(result.entries.filter((item) => item.details === 'Automatically assigned to kim').length, 1);
+    assert.equal((await invoke('audit-export', {})).result.entries.length, result.total);
+
+    granted = ['can_view', 'can_sync'];
+    for (const action of ['audit-list', 'audit-export']) assert.equal((await invoke(action, {})).ok, false, action);
+});
+
 test('dashboard search is limited to asset name and assigned user', () => {
     const view = fs.readFileSync(path.join(__dirname, '..', 'views', 'inventory.handlebars'), 'utf8');
     const filteredStart = view.indexOf('function filteredAssets()');
@@ -1509,7 +1562,7 @@ test('failed Inventory restore rolls back overwritten and newly added records', 
     ]);
     let failRemoval = true;
     const database = {
-        Get() {},
+        Get(id, callback) { callback(null, []); },
         GetAll(callback) { callback(null, Array.from(records.values())); },
         GetAllTypeNoTypeField(type, domain, callback) { callback(null, []); },
         Set(record, callback) { records.set(record._id, JSON.parse(JSON.stringify(record))); callback(null); },

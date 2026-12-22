@@ -22,7 +22,7 @@ Copy-Item -LiteralPath (Join-Path $project "config.json") -Destination $stage
 Copy-Item -LiteralPath (Join-Path $project "CHANGELOG.md") -Destination $stage
 Copy-Item -LiteralPath (Join-Path $project "README.md") -Destination $stage
 Copy-Item -LiteralPath (Join-Path $project "LICENSE") -Destination $stage
-Copy-Item -LiteralPath (Join-Path $project "lib\model.js") -Destination (Join-Path $stage "lib")
+Copy-Item -Path (Join-Path $project "lib\*.js") -Destination (Join-Path $stage "lib")
 Copy-Item -LiteralPath (Join-Path $project "views\inventory.handlebars") -Destination (Join-Path $stage "views")
 
 if (Test-Path -LiteralPath $archive) {

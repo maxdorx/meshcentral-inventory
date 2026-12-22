@@ -3,6 +3,7 @@
 module.exports.inventory = function inventoryPlugin(pluginHandler) {
     const crypto = require('crypto');
     const model = require('./lib/model');
+    const { createAudit, assetEntry, filterEntries, isUser, RETENTION_DAYS, DEFAULT_RETENTION } = require('./lib/audit');
     const manifest = require('./config.json');
     const plugin = {};
     const root = pluginHandler.parent;
@@ -14,6 +15,7 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
     const INVENTORY_BACKUP_SCHEMA = 1;
     const MAX_BACKUP_BYTES = 25 * 1024 * 1024;
     const MAX_BACKUP_RECORDS = 50000;
+    const AUDIT_EXPORT_LIMIT = 50000;
     const MESHRIGHT_UNINSTALL = 0x8000; // The right MeshCentral requires to delete a device.
     const pendingRemovals = new Map(); // user|asset -> { at, nodes }
     let untypedRecoveryPromise = null;
@@ -102,8 +104,31 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
     async function domainSettings(domain) {
         const saved = await dbGet(`inventorysettings/${domain}`);
         return saved && saved.type === 'inventorysettings'
-            ? { mode: saved.mode, days: saved.days, ignoredUsers: model.normalizeIgnoredUsers(saved.ignoredUsers || []) }
-            : { mode: 'meshcentral', days: 30, ignoredUsers: [] };
+            ? { mode: saved.mode, days: saved.days, ignoredUsers: model.normalizeIgnoredUsers(saved.ignoredUsers || []), auditDays: RETENTION_DAYS.includes(saved.auditDays) ? saved.auditDays : DEFAULT_RETENTION }
+            : { mode: 'meshcentral', days: 30, ignoredUsers: [], auditDays: DEFAULT_RETENTION };
+    }
+
+    const audit = createAudit({ dbGet, dbSet, dbRemove, dbAll, log, retention: async (domain) => (await domainSettings(domain)).auditDays });
+
+    function auditEvent(domain, action, actor, details, asset) {
+        audit.add(domain, [assetEntry(asset || { _id: '' }, { at: Date.now(), action, actor, details })]);
+    }
+
+    function deletionDetails(asset) {
+        const users = (asset.assignment && asset.assignment.assignees || []).map((user) => user.display || user.id).join(', ');
+        return [`Deleted ${isPeripheral(asset) ? 'peripheral' : 'workstation'}`, asset.identity && asset.identity.serial && `Serial number: ${asset.identity.serial}`,
+            asset.manual && asset.manual.assetTag && `Asset tag: ${asset.manual.assetTag}`, users && `Assigned to: ${users}`].filter(Boolean).join('; ');
+    }
+
+    function settingsChanges(previous, next) {
+        const mode = (settings) => settings.mode === 'custom' ? `after ${settings.days} days` : settings.mode === 'disabled' ? 'off' : 'follows MeshCentral';
+        const keep = (settings) => settings.auditDays ? `${settings.auditDays} days` : 'forever', changes = [];
+        if (mode(previous) !== mode(next)) changes.push(`Stale detection: ${mode(previous)} \u2192 ${mode(next)}`);
+        const added = next.ignoredUsers.filter((user) => !previous.ignoredUsers.includes(user)), removed = previous.ignoredUsers.filter((user) => !next.ignoredUsers.includes(user));
+        if (added.length) changes.push(`Ignored accounts added: ${added.join(', ')}`);
+        if (removed.length) changes.push(`Ignored accounts removed: ${removed.join(', ')}`);
+        if (previous.auditDays !== next.auditDays) changes.push(`Audit log kept: ${keep(previous)} \u2192 ${keep(next)}`);
+        return changes.join('; ');
     }
 
     function removalDays(domain, meshid) {
@@ -285,6 +310,8 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
         if (typeof db.Remove !== 'function') throw new Error('This MeshCentral database does not support Inventory restore.');
         const incoming = validateInventoryBackup(backup);
         const existing = await collectInventoryDocuments();
+        // Records in every domain are replaced, so their history goes into the audit log first.
+        for (const domain of new Set(existing.map((record) => record.domain || ''))) await audit.ready(domain);
         const existingIds = new Set(existing.map((record) => record._id));
         const incomingIds = new Set(incoming.map((record) => record._id));
         const writtenIds = [];
@@ -325,12 +352,15 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
     }
 
     async function dbSetAsset(asset) {
+        await audit.ready(asset.domain);
         await dbSet(asset);
+        audit.add(asset.domain, model.takeNewHistory(asset).map((item) => assetEntry(asset, item)));
         if (isManualAsset(asset)) await dbSet(manualAssetBackup(asset));
         return asset;
     }
 
     async function dbRemoveAsset(asset) {
+        await audit.ready(asset.domain);
         if (isManualAsset(asset)) await dbRemove(manualAssetBackupId(asset._id));
         await dbRemove(asset._id);
     }
@@ -380,6 +410,7 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
             restored.updatedAt = now;
             model.addHistory(restored, 'asset.restored', 'synchronizer', 'Restored missing manual inventory record from the preservation copy.', now);
             await dbSet(restored);
+            audit.add(domain, model.takeNewHistory(restored).map((item) => assetEntry(restored, item)));
             const refreshedBackup = manualAssetBackup(restored);
             await dbSet(refreshedBackup);
             backupsByAssetId.set(restored._id, refreshedBackup);
@@ -920,6 +951,7 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
                 if (model.evaluateReviews(asset, policyForAsset(asset, settings), now)) await dbSetAsset(asset);
             }
             await reconcileCrossSourceDuplicates(domain, state.assets, 'synchronizer', now);
+            audit.purge(domain).catch((error) => log('Unable to remove old audit log entries', error));
             lastDomainScan.set(domain, Date.now());
         });
     }
@@ -1218,7 +1250,7 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
     }
 
     function applyManualWorkstation(asset, value, actor, now) {
-        const previousStatus = asset.status;
+        const previousStatus = asset.status, before = model.editableFields(asset);
         const previousAssignee = asset.assignment && asset.assignment.assignees && asset.assignment.assignees[0] && asset.assignment.assignees[0].id;
         asset.name = value.name;
         asset.status = value.status;
@@ -1247,11 +1279,8 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
         asset.updatedAt = now;
         if (assignees.length && assignees[0].id !== previousAssignee) model.addHistory(asset, 'assignment.manual', actor, `Assigned to ${assignees[0].display} (manual)`, now);
         if (!assignees.length && previousAssignee) model.addHistory(asset, 'assignment.cleared', actor, 'Cleared manual assignment', now);
-        if (previousStatus !== asset.status) {
-            model.addHistory(asset, 'lifecycle.changed', actor, `${previousStatus} → ${asset.status}`, now);
-        } else {
-            model.addHistory(asset, 'workstation.updated', actor, 'Updated manual workstation inventory fields', now);
-        }
+        const changes = model.describeChanges(before, model.editableFields(asset));
+        if (changes) model.addHistory(asset, previousStatus !== asset.status ? 'lifecycle.changed' : 'workstation.updated', actor, changes, now);
         return asset;
     }
 
@@ -1328,7 +1357,7 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
         } catch (error) {
             if (typeof db.Remove === 'function') {
                 for (const asset of created) {
-                    try { await dbRemoveAsset(asset); } catch (rollbackError) { log(`Unable to roll back peripheral ${asset._id}`, rollbackError); }
+                    try { await dbRemoveAsset(asset); auditEvent(domain, 'asset.deleted', actor, 'The import failed, so this peripheral was removed again.', asset); } catch (rollbackError) { log(`Unable to roll back peripheral ${asset._id}`, rollbackError); }
                 }
             }
             throw error;
@@ -1375,8 +1404,12 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
             const settings = await withQueue(`domain:${domain}`, async () => {
                 const previous = await domainSettings(domain);
                 const ignoredUsers = supplied.ignoredUsers === undefined ? previous.ignoredUsers : model.normalizeIgnoredUsers(supplied.ignoredUsers);
-                await dbSet({ _id: `inventorysettings/${domain}`, type: 'inventorysettings', domain, mode, days, ignoredUsers, updatedBy: session.user._id, updatedAt: Date.now() });
-                return { mode, days, ignoredUsers };
+                const auditDays = supplied.auditDays === undefined ? previous.auditDays : Number(supplied.auditDays);
+                if (!RETENTION_DAYS.includes(auditDays)) throw new Error('Choose how long to keep the audit log.');
+                await dbSet({ _id: `inventorysettings/${domain}`, type: 'inventorysettings', domain, mode, days, ignoredUsers, auditDays, updatedBy: session.user._id, updatedAt: Date.now() });
+                const next = { mode, days, ignoredUsers, auditDays }, changes = settingsChanges(previous, next);
+                if (changes) auditEvent(domain, 'settings.changed', session.user._id, changes);
+                return next;
             });
             await scanDomain(domain, true);
             return { kind: 'settings', settings, settingsWarning: settingsWarning(domain, settings) };
@@ -1387,6 +1420,7 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
             if (!check('can_manage')) throw new Error('Permission denied.');
             return withInventoryMaintenance(async () => {
                 const backup = createInventoryBackup(await collectInventoryDocuments());
+                auditEvent(domain, 'backup.downloaded', session.user._id, `${backup.recordCount} records`);
                 return { kind: 'backup', backup };
             });
         }
@@ -1397,6 +1431,7 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
             if (command.confirm !== 'RESTORE INVENTORY') throw new Error('Inventory restore confirmation is required.');
             return withInventoryMaintenance(async () => {
                 const restored = await restoreInventoryBackup(command.backup);
+                auditEvent(domain, 'backup.restored', session.user._id, `Backup from ${model.text(command.backup.exportedAt, 32) || 'an unknown date'}: ${restored.restored} records restored, ${restored.removed} records removed`);
                 log(`Restored ${restored.restored} Inventory records from a full backup for ${session.user._id}`);
                 return { kind: 'backup-restored', restored: restored.restored, removed: restored.removed };
             });
@@ -1439,7 +1474,7 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
             return withQueue(`domain:${domain}`, async () => {
                 const asset = await requireAsset(command, session, 'can_manage');
                 const changes = command.changes && typeof command.changes === 'object' ? command.changes : {};
-                const previousStatus = asset.status;
+                const previousStatus = asset.status, before = model.editableFields(asset);
                 if (isPeripheral(asset)) {
                     const currentUser = asset.assignment && asset.assignment.assignees && asset.assignment.assignees[0];
                     const row = {
@@ -1484,7 +1519,7 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
                     asset.assignment.initialized = true;
                     asset.assignment.pending = [];
                     asset.updatedAt = Date.now();
-                    model.addHistory(asset, 'peripheral.updated', session.user._id, 'Updated manual peripheral inventory fields', asset.updatedAt);
+                    model.addHistory(asset, 'peripheral.updated', session.user._id, model.describeChanges(before, model.editableFields(asset)), asset.updatedAt);
                     await dbSetAsset(asset);
                     return assetResponse(asset, session);
                 }
@@ -1544,11 +1579,7 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
                 asset.manual = nextManual;
                 asset.type = 'inventoryasset';
                 asset.updatedAt = Date.now();
-                if (previousStatus !== asset.status) {
-                    model.addHistory(asset, 'lifecycle.changed', session.user._id, `${previousStatus} → ${asset.status}`, asset.updatedAt);
-                } else {
-                    model.addHistory(asset, 'asset.updated', session.user._id, 'Updated manual inventory fields', asset.updatedAt);
-                }
+                model.addHistory(asset, previousStatus !== asset.status ? 'lifecycle.changed' : 'asset.updated', session.user._id, model.describeChanges(before, model.editableFields(asset)), asset.updatedAt);
                 await dbSetAsset(asset);
                 return assetResponse(asset, session);
             });
@@ -1678,12 +1709,32 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
                 }
                 if (typeof db.Remove !== 'function') throw new Error('This MeshCentral database does not support record deletion.');
                 await dbRemoveAsset(asset);
+                auditEvent(domain, 'asset.deleted', session.user._id, deletionDetails(asset), asset);
                 if (isManualWorkstation(asset)) {
                     const assets = (await dbAll('inventoryasset', domain)).filter((item) => item._id !== asset._id);
                     await reconcileCrossSourceDuplicates(domain, assets, session.user._id, Date.now());
                 }
                 return { kind: 'deleted', assetId: asset._id };
             });
+        }
+
+        if (action === 'audit-list' || action === 'audit-export') {
+            const check = await permissions(session.user, {});
+            if (!check('can_manage')) throw new Error('Permission denied.');
+            const all = await audit.read(domain, Number(command.from) || 0, Number(command.to) || 0);
+            const entries = filterEntries(all, { by: model.text(command.by, 256), group: model.text(command.group, 32), search: model.text(command.search, 256) });
+            if (action === 'audit-export') {
+                const rows = entries.slice(0, AUDIT_EXPORT_LIMIT);
+                auditEvent(domain, 'audit.exported', session.user._id, `${rows.length} entries`);
+                return { kind: 'audit-export', entries: rows, total: entries.length };
+            }
+            const existing = new Set((await dbAll('inventoryasset', domain)).map((asset) => asset._id));
+            const offset = Math.max(0, Math.floor(Number(command.offset)) || 0), limit = Math.min(200, Math.max(10, Math.floor(Number(command.limit)) || 50));
+            return {
+                kind: 'audit', request: Number(command.request) || 0, total: entries.length, offset,
+                users: [...new Set(all.map((entry) => entry.actor).filter(isUser))].sort(),
+                entries: entries.slice(offset, offset + limit).map((entry) => Object.assign({ deleted: Boolean(entry.assetId) && !existing.has(entry.assetId) }, entry))
+            };
         }
 
         if (action === 'rescan') {
@@ -1882,7 +1933,7 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
         if (document.body) document.body.classList.toggle('inventory-detail', open === true);
     };
 
-    // Workstations and Peripherals appear in a sub-menu row under the main
+    // Workstations, Peripherals and Audit log appear in a sub-menu row under the main
     // menu, built like MeshCentral's own sub-menus.
     plugin.setInventorySubMenu = function setInventorySubMenu(tabs, active) {
         var span = document.getElementById('InventorySubMenuSpan');

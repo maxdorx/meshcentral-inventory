@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.4.14 - 2026-12-23
+
+- New **Audit log** tab for users with **Manage inventory**. It lists every change to Inventory in one place, made by users or automatically: assignments, status and details, reviews, added and deleted records, settings, backups and exports. Search it, filter by date, user or type of change, and export it to CSV.
+- Entries stay when a record is deleted. The history your records already have is added with its original dates when the plugin starts for the first time after the update.
+- Entries are kept for 1 year. Change this in **Inventory settings**, from 90 days to forever.
+- The history now shows what changed, for example "Location: empty → Office", instead of only that something changed.
+
 ## 1.4.13 - 2026-12-23
 
 - Every reason in **Needs review** can now be cleared. **Mark as reviewed** covers missing hardware details, multiple MeshCentral records and possible duplicates. A reason returns only when something new is found, and **Review again** undoes it.
