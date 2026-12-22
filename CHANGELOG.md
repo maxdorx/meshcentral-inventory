@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.4.20 - 2026-12-23
+
+- The Inventory icon in the side menu was blank in the classic interface.
+- README: updated features and screenshots.
+
 ## 1.4.19 - 2026-12-23
 
 - Workstations with the status **Retired** no longer appear in **Needs review**. Their warnings return if you change the status.

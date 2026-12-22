@@ -15,7 +15,7 @@ Inventory and lifecycle management for MeshCentral workstations and peripherals.
 <table>
   <tr>
     <td width="760" valign="top">
-      <a href="./docs/screenshots/gallery/workstations-review-filter.png"><img src="./docs/screenshots/gallery/workstations-review-filter.png" alt="Workstations filtered by review state" width="760"></a>
+      <a href="./docs/screenshots/gallery/workstations-review-filter.png"><img src="./docs/screenshots/gallery/workstations-review-filter.png" alt="Needs review list with actions" width="760"></a>
     </td>
     <td width="760" valign="top">
       <a href="./docs/screenshots/gallery/peripherals-dashboard.png"><img src="./docs/screenshots/gallery/peripherals-dashboard.png" alt="Peripheral inventory dashboard" width="760"></a>
@@ -36,10 +36,10 @@ Inventory and lifecycle management for MeshCentral workstations and peripherals.
       <a href="./docs/screenshots/gallery/peripheral-actions-menu.png"><img src="./docs/screenshots/gallery/peripheral-actions-menu.png" alt="Inventory actions menu" width="760"></a>
     </td>
     <td width="760" valign="top">
-      <a href="./docs/screenshots/gallery/inventory-settings-policy.png"><img src="./docs/screenshots/gallery/inventory-settings-policy.png" alt="Inventory stale-device policy settings" width="760"></a>
+      <a href="./docs/screenshots/gallery/inventory-settings-policy.png"><img src="./docs/screenshots/gallery/inventory-settings-policy.png" alt="Inventory settings, audit log retention and backup" width="760"></a>
     </td>
     <td width="760" valign="top">
-      <a href="./docs/screenshots/gallery/inventory-backup-restore.png"><img src="./docs/screenshots/gallery/inventory-backup-restore.png" alt="Inventory backup and restore settings" width="760"></a>
+      <a href="./docs/screenshots/gallery/audit-log.png"><img src="./docs/screenshots/gallery/audit-log.png" alt="Inventory audit log" width="760"></a>
     </td>
     <td width="760" valign="top">
       <a href="./docs/screenshots/gallery/plugin-installed.png"><img src="./docs/screenshots/gallery/plugin-installed.png" alt="Inventory installed in MeshCentral plugins" width="760"></a>
@@ -50,13 +50,15 @@ Inventory and lifecycle management for MeshCentral workstations and peripherals.
 ## Features
 
 - Automatically discovers agent-backed workstations.
-- Tracks hardware identity by serial number and UUID.
+- Tracks hardware identity by UUID and serial number. Placeholder values such as "INVALID" or "To be filled by O.E.M." are ignored.
 - Shows live agent connectivity and linked MeshCentral records.
 - Assigns the first reported user and sends later changes for review.
 - Supports manual workstations and peripherals.
 - Provides lifecycle states, notes, locations, purchase dates, and warranties.
-- Detects missing, stale, duplicate, and conflicting records.
-- Includes CSV peripheral import/export, permissions, and audit history.
+- Detects missing, stale, duplicate, and conflicting records and lists them under **Needs review**, with the actions to resolve them in the list.
+- Deletes older MeshCentral records of the same computer with one button. Online records are never deleted.
+- Keeps a central audit log of manual and automatic changes, including deleted records, with search, filters and CSV export.
+- Exports workstations and peripherals to CSV and imports peripherals from CSV.
 - Downloads and restores a full, validated Inventory backup.
 - Matches MeshCentral's classic or modern UI, including the selected theme and night mode.
 
@@ -67,6 +69,18 @@ Inventory and lifecycle management for MeshCentral workstations and peripherals.
 - Automatic workstations are matched by hardware identity, so replacing a MeshCentral node ID does not create a new physical asset.
 - The plugin synchronizes once after startup, every six hours, and when requested manually. It does not synchronize on agent connection or information events.
 - Permissions and device-group visibility are enforced on the server.
+
+## Needs review
+
+A workstation can have a status and need a review at the same time, so the **Needs review** count overlaps with the status counts.
+
+| Reason | What you can do |
+|---|---|
+| New signed-in user | Make them the assignee, mark the workstation as shared, or dismiss |
+| Agent stale | Keep active, snooze, archive or retire |
+| Missing or incomplete hardware details, several MeshCentral records, possible duplicates | Mark as reviewed. The reason returns only when something new is found |
+
+Workstations with the status **Retired** get no review warnings. The warnings return if you change the status. **Assigned** can only be selected when a user is assigned.
 
 ## Requirements
 
@@ -91,7 +105,7 @@ Inventory and lifecycle management for MeshCentral workstations and peripherals.
 - **Manage inventory**: full access to Inventory: add and change workstations and peripherals, assignments and reviews, delete older MeshCentral records (this also needs MeshCentral's **Uninstall Agent / Delete Device** right for the device), restore archived records, synchronize, change Inventory settings, and back up or restore Inventory. A backup contains every Inventory record, including devices outside the user's device groups, so grant this only to people you trust with all of them.
 - **Synchronize inventory**: only run a full synchronization.
 
-The **Audit log** tab needs **Manage inventory** and lists changes to all records, including devices outside the user's device groups. The log is not part of an Inventory backup and restoring a backup does not change it.
+The **Audit log** tab needs **Manage inventory** and lists changes to all records, including devices outside the user's device groups. Entries are kept for 1 year by default; change this in **Settings**, from 90 days to forever. The log is not part of an Inventory backup and restoring a backup does not change it.
 
 Workstations added by hand are visible to everyone who can view Inventory. Workstations with an agent follow the user's MeshCentral device groups.
 

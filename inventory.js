@@ -2082,7 +2082,8 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
                 item.removeAttribute('data-target');
                 item.removeAttribute('onmouseup');
                 item.removeAttribute('onkeypress');
-                item.innerHTML = '<i class="fa-solid fa-boxes-stacked me-2"></i>';
+                // The classic UI has no icon font.
+                item.innerHTML = document.getElementById('theme-stylesheet') ? '<i class="fa-solid fa-boxes-stacked me-2"></i>' : '<svg viewBox="0 0 24 24" width="38" height="38" style="margin:18px" fill="#2f7ed8" aria-hidden="true"><path d="M8 3h8v8H8zM3 13h8v8H3zM13 13h8v8h-8z"/></svg>';
                 item.onclick = function (event) { if (event) event.preventDefault(); return pluginHandler.inventory.openInventory(); };
                 var leftAnchor = document.getElementById('LeftMenuEndpointSecurity') || devicesItem;
                 leftAnchor.parentNode.insertBefore(item, leftAnchor.nextSibling);
