@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.4.13 - 2026-12-23
+
+- Every reason in **Needs review** can now be cleared. **Mark as reviewed** covers missing hardware details, multiple MeshCentral records and possible duplicates. A reason returns only when something new is found, and **Review again** undoes it.
+- In the **Needs review** list, select several workstations to mark them as reviewed together.
+- **Delete older record** removes the older MeshCentral records of a workstation and keeps the one that is online or was seen last. Online records are never deleted. It requires **Manage inventory** and MeshCentral's **Uninstall Agent / Delete Device** right.
+- **Assigned** can only be selected when a user is assigned. Existing records set to Assigned without a user change to Available at the next synchronization.
+
 ## 1.4.12 - 2026-12-22
 
 - The page no longer flashes white or redraws when you open it. It appears once, in the current theme, and opens faster because the theme files are not downloaded again each time.

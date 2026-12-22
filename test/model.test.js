@@ -313,15 +313,56 @@ test('archived records stay archived when their agent returns and require restor
     assert.deepEqual(asset.reviews, []);
 });
 
-test('assigned without an assignee is reviewed once until manual assignment resolves it', () => {
+test('Assigned without a user goes back to Available, once', () => {
     const asset = model.createAsset('inventoryasset//unassigned', '', sampleSnapshot({ reportedUsers: [] }), 1000);
     asset.status = 'Assigned';
-    model.evaluateReviews(asset, null, 2000);
+    asset.reviews = [{ reason: 'assignment-missing', createdAt: 1 }];
+    assert.equal(model.evaluateReviews(asset, null, 2000), true);
     model.evaluateReviews(asset, null, 3000);
-    assert.deepEqual(asset.reviews.map((item) => item.reason), ['assignment-missing']);
-    assert.equal(asset.history.filter((item) => item.action === 'review.assignment-missing').length, 1);
-    model.assignmentAction(asset, 'manual-replace', { display: 'owner@example.com' }, 'user//admin', 4000);
+    assert.equal(asset.status, 'Available');
     assert.deepEqual(asset.reviews, []);
+    assert.equal(asset.history.filter((item) => item.action === 'lifecycle.changed').length, 1);
+    model.assignmentAction(asset, 'manual-replace', { display: 'owner@example.com' }, 'user//admin', 4000);
+    model.evaluateReviews(asset, null, 5000);
+    assert.equal(asset.status, 'Assigned');
+    const peripheral = { status: 'Assigned', assetKind: 'peripheral', assignment: { assignees: [] } };
+    assert.equal(model.releaseUnassigned(peripheral, 1), true);
+    assert.equal(peripheral.status, 'Available');
+});
+
+test('a reviewed reason stays hidden until something new appears', () => {
+    const asset = { history: [] };
+    model.markReviewed(asset, 'multiple-records', ['a', 'b'], 'user//admin', 1);
+    assert.equal(model.reviewedEntry(asset, 'multiple-records', ['a', 'b']).by, 'user//admin');
+    assert.ok(model.reviewedEntry(asset, 'multiple-records', ['b']));
+    assert.equal(model.reviewedEntry(asset, 'multiple-records', ['a', 'b', 'c']), null);
+    assert.equal(model.reviewedEntry(asset, 'multiple-records', []), null);
+    model.reopenReview(asset, 'multiple-records', 'user//admin', 2);
+    assert.equal(model.reviewedEntry(asset, 'multiple-records', ['a']), null);
+    assert.throws(() => model.reopenReview(asset, 'multiple-records', 'user//admin', 3));
+    for (const reason of ['stale-device', 'constructor', '']) assert.throws(() => model.markReviewed(asset, reason, ['x'], 'user//admin', 4));
+    assert.throws(() => model.markReviewed(asset, 'identity-missing', [], 'user//admin', 4));
+});
+
+test('missing hardware details need a new review if they were reported in between', () => {
+    const asset = model.createAsset('inventoryasset//bare', '', sampleSnapshot({ serial: '', uuid: '' }), 1000);
+    model.markReviewed(asset, 'identity-missing', ['missing'], 'user//admin', 1);
+    model.evaluateReviews(asset, null, 2);
+    assert.equal(asset.reviewed.length, 1);
+    asset.identity.serial = 'REAL-SERIAL-1';
+    model.evaluateReviews(asset, null, 3);
+    assert.equal(asset.reviewed.length, 0);
+});
+
+test('only offline MeshCentral records older than the current one can be deleted', () => {
+    const node = (id, online, lastSeen, canRemove = true) => ({ id, online, lastSeen, canRemove });
+    const ids = (list) => { const old = model.oldRecords(list); return old && [old.keep.id, ...old.remove.map((item) => item.id)]; };
+    assert.deepEqual(ids([node('old', false, 5), node('new', true, 1)]), ['new', 'old']);
+    assert.deepEqual(ids([node('a', false, 5), node('b', false, 9), node('c', false, null)]), ['b', 'a', 'c']);
+    assert.equal(ids([node('a', true, 5), node('b', true, 9)]), null);
+    assert.equal(ids([node('a', false, null), node('b', false, null)]), null);
+    assert.equal(ids([node('a', true, 5), node('b', false, 1, false)]), null);
+    assert.equal(ids([node('a', true, 5)]), null);
 });
 
 test('prefers UUID identity and does not merge a reused serial with a different UUID', () => {

@@ -14,6 +14,8 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
     const INVENTORY_BACKUP_SCHEMA = 1;
     const MAX_BACKUP_BYTES = 25 * 1024 * 1024;
     const MAX_BACKUP_RECORDS = 50000;
+    const MESHRIGHT_UNINSTALL = 0x8000; // The right MeshCentral requires to delete a device.
+    const pendingRemovals = new Map(); // user|asset -> { at, nodes }
     let untypedRecoveryPromise = null;
     let inventoryMaintenanceActive = false;
 
@@ -741,6 +743,16 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
         return buildLiveContext(nodes, lastConnects);
     }
 
+    async function liveContextForUser(domain, user) {
+        const liveContext = await liveContextForDomain(domain);
+        liveContext.accessibleMeshIds = isFullAdmin(user) ? null : new Set(userMeshIds(user));
+        return liveContext;
+    }
+
+    async function assetResponse(asset, session) {
+        return { kind: 'asset', asset: publicAsset(asset, true, session.user, await liveContextForUser(session.domain.id, session.user)) };
+    }
+
     async function syncNodeWithState(node, suppliedSysinfo, source, authoritativeUsers, suppliedLastConnectTime, deferDuplicateReconcile, state, settings) {
             const domain = node.domain;
             const assets = state.assets;
@@ -863,6 +875,7 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
             const assetsById = new Map(state.assets.map((asset) => [asset._id, asset]));
             for (const asset of state.assets) {
                 if (isPeripheral(asset)) {
+                    if (model.releaseUnassigned(asset, now)) await dbSetAsset(asset);
                     const linkedWorkstation = asset.links && asset.links.workstationAssetId
                         ? assetsById.get(asset.links.workstationAssetId)
                         : null;
@@ -955,9 +968,27 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
         return Boolean(meshid && allowed.has(meshid));
     }
 
-    function publicAsset(asset, includeHistory, user, liveContext) {
+    function mayRemoveNode(user, meshid, nodeid) {
+        const server = webServer();
+        return Boolean(meshid && server && typeof server.GetNodeRights === 'function' && (server.GetNodeRights(user, meshid, nodeid) & MESHRIGHT_UNINSTALL) !== 0);
+    }
+
+    function hasIdentity(asset) {
+        return Boolean(model.normalizeSerial(asset.identity && asset.identity.serial) || model.normalizeUuid(asset.identity && asset.identity.uuid));
+    }
+
+    // What a review reason is about right now. Empty when it does not apply.
+    function reviewKeys(asset, reason, linkedNodes) {
+        if (!isWorkstation(asset)) return [];
+        if (reason === 'identity-missing') return !isManualWorkstation(asset) && !hasIdentity(asset) ? ['missing'] : [];
+        if (reason === 'multiple-records') return linkedNodes.length > 1 ? linkedNodes.map((node) => node.id) : [];
+        if (reason === 'duplicate-asset') return (asset.duplicateConflicts || []).map(duplicateKey);
+        if (reason === 'identity-duplicate-match') return (asset.identityConflicts || []).filter((item) => item.kind === 'duplicate-match').flatMap((item) => item.assetIds || []);
+        return [];
+    }
+
+    function linkedNodesFor(asset, user, liveContext) {
         const fullAdmin = isFullAdmin(user);
-        const automatic = Object.assign({}, asset.automatic || {});
         const allNodeIds = Array.from(new Set([asset.nodeid].concat(asset.nodeids || []).filter(Boolean)));
         let linkedNodes = [];
         if (isWorkstation(asset) && !isManualWorkstation(asset)) {
@@ -970,12 +1001,24 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
                     name: currentNode && (currentNode.name || currentNode.rname) || '',
                     meshid: currentNode && currentNode.meshid || '',
                     online: isOnline(nodeid),
+                    canRemove: Boolean(currentNode) && mayRemoveNode(user, currentNode.meshid, nodeid),
                     lastSeen: liveContext && liveContext.lastConnectByNode ? liveContext.lastConnectByNode.get(nodeid) || null : null
                 };
             }).filter(Boolean).sort((left, right) => {
                 if (left.online !== right.online) return left.online ? -1 : 1;
                 return (Number(right.lastSeen) || 0) - (Number(left.lastSeen) || 0);
             });
+        }
+        return linkedNodes;
+    }
+
+    function publicAsset(asset, includeHistory, user, liveContext) {
+        const fullAdmin = isFullAdmin(user);
+        const automatic = Object.assign({}, asset.automatic || {});
+        const allNodeIds = Array.from(new Set([asset.nodeid].concat(asset.nodeids || []).filter(Boolean)));
+        const linkedNodes = linkedNodesFor(asset, user, liveContext);
+        const old = liveContext ? model.oldRecords(linkedNodes) : null;
+        if (isWorkstation(asset) && !isManualWorkstation(asset)) {
             const nodeExists = liveContext && liveContext.nodeById ? linkedNodes.length > 0 : automatic.nodeExists !== false;
             const online = liveContext && liveContext.nodeById ? linkedNodes.some((node) => node.online) : allNodeIds.some(isOnline);
             automatic.nodeExists = nodeExists;
@@ -1015,6 +1058,9 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
             })),
             linkedNodeCount: liveContext && liveContext.nodeById ? linkedNodes.length : (fullAdmin ? allNodeIds.length : (asset.nodeid ? 1 : 0)),
             linkedNodes,
+            oldRecords: old ? { keep: old.keep.id, remove: old.remove.map((node) => node.id) } : null,
+            reviewed: Object.keys(model.REVIEWABLE).map((reason) => model.reviewedEntry(asset, reason, reviewKeys(asset, reason, linkedNodes)))
+                .filter(Boolean).map((entry) => ({ reason: entry.reason, by: entry.by, at: entry.at })),
             identityResolutions: asset.identityResolutions || [],
             createdAt: asset.createdAt || null,
             updatedAt: asset.updatedAt || null
@@ -1037,8 +1083,10 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
             if (asset.status === 'Available' || asset.status === 'Discovered') result.available++;
             if (asset.status === 'In Repair') result.repair++;
             if (asset.status === 'Retired') result.retired++;
-            const identityMissing = asset.source !== 'manual' && isWorkstation(asset) && !model.normalizeSerial(asset.identity && asset.identity.serial) && !model.normalizeUuid(asset.identity && asset.identity.uuid);
-            if ((asset.assignment.pending || []).length > 0 || (asset.identityConflicts || []).length > 0 || (asset.duplicateConflicts || []).length > 0 || Number(asset.linkedNodeCount) > 1 || identityMissing || (asset.reviews || []).some((item) => !item.snoozedUntil || Date.parse(`${item.snoozedUntil}T23:59:59Z`) < Date.now())) result.review++;
+            const open = (reason) => !(asset.reviewed || []).some((item) => item.reason === reason);
+            const identityMissing = asset.source !== 'manual' && isWorkstation(asset) && !hasIdentity(asset);
+            const identityConflict = (asset.identityConflicts || []).some((item) => item.kind !== 'duplicate-match' || open('identity-duplicate-match'));
+            if ((asset.assignment.pending || []).length > 0 || identityConflict || ((asset.duplicateConflicts || []).length > 0 && open('duplicate-asset')) || (Number(asset.linkedNodeCount) > 1 && open('multiple-records')) || (identityMissing && open('identity-missing')) || (asset.reviews || []).some((item) => !item.snoozedUntil || Date.parse(`${item.snoozedUntil}T23:59:59Z`) < Date.now())) result.review++;
         }
         return result;
     }
@@ -1296,10 +1344,8 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
         if (action === 'list') {
             const check = await permissions(session.user, {});
             if (!check('can_view')) throw new Error('Permission denied.');
-            const accessibleMeshIds = isFullAdmin(session.user) ? null : new Set(userMeshIds(session.user));
-            const [storedAssets, liveContext] = await Promise.all([dbAll('inventoryasset', domain), liveContextForDomain(domain)]);
-            liveContext.accessibleMeshIds = accessibleMeshIds;
-            const assets = storedAssets.filter((asset) => visibleToUser(asset, session.user, accessibleMeshIds));
+            const [storedAssets, liveContext] = await Promise.all([dbAll('inventoryasset', domain), liveContextForUser(domain, session.user)]);
+            const assets = storedAssets.filter((asset) => visibleToUser(asset, session.user, liveContext.accessibleMeshIds));
             assets.sort((a, b) => (a.name || '').localeCompare(b.name || ''));
             const output = assets.map((asset) => publicAsset(asset, false, session.user, liveContext));
             const settings = check('can_manage') ? await domainSettings(domain) : null;
@@ -1315,10 +1361,7 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
         }
 
         if (action === 'get') {
-            const asset = await requireAsset(command, session, 'can_view');
-            const liveContext = await liveContextForDomain(domain);
-            liveContext.accessibleMeshIds = isFullAdmin(session.user) ? null : new Set(userMeshIds(session.user));
-            return { kind: 'asset', asset: publicAsset(asset, true, session.user, liveContext) };
+            return assetResponse(await requireAsset(command, session, 'can_view'), session);
         }
 
         if (action === 'settings-update') {
@@ -1419,7 +1462,7 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
                     if (prepared.errors.length > 0) throw new Error(prepared.errors.join(' '));
                     const value = prepared.value;
                     if (peripheralUnchanged(asset, value, prepared.linkedWorkstation)) {
-                        return { kind: 'asset', asset: publicAsset(asset, true, session.user), unchanged: true };
+                        return Object.assign(await assetResponse(asset, session), { unchanged: true });
                     }
                     asset.name = value.name;
                     asset.status = value.status;
@@ -1443,7 +1486,7 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
                     asset.updatedAt = Date.now();
                     model.addHistory(asset, 'peripheral.updated', session.user._id, 'Updated manual peripheral inventory fields', asset.updatedAt);
                     await dbSetAsset(asset);
-                    return { kind: 'asset', asset: publicAsset(asset, true, session.user) };
+                    return assetResponse(asset, session);
                 }
                 if (isManualWorkstation(asset)) {
                     const currentUser = asset.assignment && asset.assignment.assignees && asset.assignment.assignees[0];
@@ -1467,18 +1510,18 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
                     const prepared = prepareManualWorkstation(row, assets, asset, session.user);
                     if (prepared.errors.length > 0) throw new Error(prepared.errors.join(' '));
                     if (manualWorkstationUnchanged(asset, prepared.value)) {
-                        return { kind: 'asset', asset: publicAsset(asset, true, session.user), unchanged: true };
+                        return Object.assign(await assetResponse(asset, session), { unchanged: true });
                     }
                     applyManualWorkstation(asset, prepared.value, session.user._id, Date.now());
                     await dbSetAsset(asset);
                     const currentAssets = assets.filter((item) => item._id !== asset._id).concat([asset]);
                     await reconcileCrossSourceDuplicates(domain, currentAssets, session.user._id, asset.updatedAt);
-                    return { kind: 'asset', asset: publicAsset(asset, true, session.user) };
+                    return assetResponse(asset, session);
                 }
                 let nextStatus = asset.status;
                 if (changes.status !== undefined) {
                     if (!model.LIFECYCLE_STATES.includes(changes.status)) throw new Error('Invalid lifecycle state.');
-                    if (changes.status === 'Assigned' && !(asset.assignment && Array.isArray(asset.assignment.assignees) && asset.assignment.assignees.length > 0)) throw new Error('Assigned requires an assignee.');
+                    if (changes.status === 'Assigned' && !(asset.assignment && Array.isArray(asset.assignment.assignees) && asset.assignment.assignees.length > 0)) throw new Error('Assign a user before setting the status to Assigned.');
                     nextStatus = changes.status;
                 }
                 const nextManual = Object.assign({}, asset.manual || {});
@@ -1495,7 +1538,7 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
                 }
                 const manualChanged = Object.keys(limits).concat(['purchaseDate', 'warrantyEnd']).some((field) => model.text(asset.manual && asset.manual[field], field === 'notes' ? 4000 : 256) !== model.text(nextManual[field], field === 'notes' ? 4000 : 256));
                 if (nextStatus === asset.status && !manualChanged) {
-                    return { kind: 'asset', asset: publicAsset(asset, true, session.user), unchanged: true };
+                    return Object.assign(await assetResponse(asset, session), { unchanged: true });
                 }
                 asset.status = nextStatus;
                 asset.manual = nextManual;
@@ -1507,7 +1550,7 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
                     model.addHistory(asset, 'asset.updated', session.user._id, 'Updated manual inventory fields', asset.updatedAt);
                 }
                 await dbSetAsset(asset);
-                return { kind: 'asset', asset: publicAsset(asset, true, session.user) };
+                return assetResponse(asset, session);
             });
         }
 
@@ -1518,7 +1561,7 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
                 model.assignmentAction(asset, model.text(command.assignmentAction, 32), requestedUser, session.user._id, Date.now());
                 asset.type = 'inventoryasset';
                 await dbSetAsset(asset);
-                return { kind: 'asset', asset: publicAsset(asset, true, session.user) };
+                return assetResponse(asset, session);
             });
         }
 
@@ -1526,10 +1569,83 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
             return withQueue(`domain:${domain}`, async () => {
                 const asset = await requireAsset(command, session, 'can_manage');
                 if (isPeripheral(asset)) throw new Error('Review action requires a workstation.');
-                const reviewAction = model.text(command.reviewAction, 32);
-                model.reviewAction(asset, reviewAction, model.text(command.reason, 64), command.until, session.user._id, Date.now());
+                const reviewAction = model.text(command.reviewAction, 32), reason = model.text(command.reason, 64);
+                if (reviewAction === 'reviewed') {
+                    const linkedNodes = linkedNodesFor(asset, session.user, await liveContextForUser(domain, session.user));
+                    model.markReviewed(asset, reason, reviewKeys(asset, reason, linkedNodes), session.user._id, Date.now());
+                } else if (reviewAction === 'reopen') model.reopenReview(asset, reason, session.user._id, Date.now());
+                else model.reviewAction(asset, reviewAction, reason, command.until, session.user._id, Date.now());
                 await dbSetAsset(asset);
-                return { kind: 'asset', asset: publicAsset(asset, true, session.user) };
+                return assetResponse(asset, session);
+            });
+        }
+
+        // Marks several workstations at once. Only the reasons the user was
+        // shown are cleared, and each record is checked on its own.
+        if (action === 'review-bulk') {
+            const items = Array.isArray(command.items) ? command.items : [];
+            if (items.length === 0 || items.length > 1000) throw new Error('Select between 1 and 1000 workstations.');
+            return withQueue(`domain:${domain}`, async () => {
+                const liveContext = await liveContextForUser(domain, session.user), assets = [];
+                let failed = 0;
+                for (const item of items) {
+                    try {
+                        const asset = await requireAsset({ assetId: item && item.assetId }, session, 'can_manage');
+                        const linkedNodes = linkedNodesFor(asset, session.user, liveContext), now = Date.now();
+                        let marked = 0;
+                        for (const reason of new Set(Array.isArray(item.reasons) ? item.reasons : [])) {
+                            if (reason === 'duplicate-records-consolidated' && (asset.reviews || []).some((review) => review.reason === reason)) model.reviewAction(asset, 'acknowledge', reason, '', session.user._id, now);
+                            else {
+                                const keys = reviewKeys(asset, reason, linkedNodes);
+                                if (keys.length === 0) continue;
+                                model.markReviewed(asset, reason, keys, session.user._id, now);
+                            }
+                            marked++;
+                        }
+                        if (marked > 0) await dbSetAsset(asset); else failed++;
+                        assets.push(publicAsset(asset, false, session.user, liveContext));
+                    } catch (error) { failed++; }
+                }
+                return { kind: 'reviewed', assets, failed };
+            });
+        }
+
+        // Removing old MeshCentral records takes two steps. MeshCentral itself
+        // deletes them, on the user's own connection and with its own rights
+        // check. Inventory first confirms the plan, then records the result.
+        if (action === 'old-records-check') {
+            const asset = await requireAsset(command, session, 'can_manage');
+            const old = model.oldRecords(linkedNodesFor(asset, session.user, await liveContextForUser(domain, session.user)));
+            const requested = Array.isArray(command.nodeids) ? command.nodeids : [];
+            if (!old || old.keep.id !== command.keep || old.remove.length !== requested.length || !old.remove.every((node) => requested.includes(node.id))) throw new Error('The MeshCentral records changed. Open the workstation again and check them.');
+            for (const [key, entry] of pendingRemovals) if (Date.now() - entry.at > 60000) pendingRemovals.delete(key);
+            pendingRemovals.set(`${session.user._id}|${asset._id}`, { at: Date.now(), nodes: old.remove });
+            return { kind: 'old-records-confirmed', assetId: asset._id, nodeids: old.remove.map((node) => node.id) };
+        }
+
+        if (action === 'old-records-done') {
+            const key = `${session.user._id}|${model.text(command.assetId, 256)}`, entry = pendingRemovals.get(key);
+            pendingRemovals.delete(key);
+            if (!entry) throw new Error('No record removal is in progress.');
+            let left = entry.nodes;
+            for (let attempt = 0; attempt < 20 && left.length > 0; attempt++) {
+                if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 250));
+                const found = await Promise.all(left.map((node) => dbGet(node.id)));
+                left = left.filter((node, index) => found[index]);
+            }
+            const removed = entry.nodes.filter((node) => !left.includes(node));
+            if (removed.length === 0) throw new Error('MeshCentral did not delete the older record. Check your device rights in MeshCentral.');
+            return withQueue(`domain:${domain}`, async () => {
+                const asset = await requireAsset(command, session, 'can_manage'), now = Date.now();
+                const liveContext = await liveContextForUser(domain, session.user);
+                if (removed.some((node) => node.id === asset.nodeid)) {
+                    const current = linkedNodesFor(asset, session.user, liveContext)[0];
+                    if (current) Object.assign(asset, { nodeid: current.id, meshid: current.meshid, meshName: meshName(current.meshid), name: current.name || asset.name });
+                }
+                asset.updatedAt = now;
+                for (const node of removed) model.addHistory(asset, 'node.removed', session.user._id, `Deleted older MeshCentral record ${node.name || node.id}`, now);
+                await dbSetAsset(asset);
+                return { kind: 'asset', asset: publicAsset(asset, true, session.user, liveContext), removed: removed.length, left: left.length };
             });
         }
 
@@ -1549,7 +1665,7 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
                 model.identityConflictAction(asset, identityAction, requestedConflict, session.user._id, Date.now());
                 asset.type = 'inventoryasset';
                 await dbSetAsset(asset);
-                return { kind: 'asset', asset: publicAsset(asset, true, session.user) };
+                return assetResponse(asset, session);
             });
         }
 

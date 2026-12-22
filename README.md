@@ -88,7 +88,7 @@ Inventory and lifecycle management for MeshCentral workstations and peripherals.
 ## Permissions
 
 - **View inventory**: view records within the user's MeshCentral scope.
-- **Manage inventory**: full access to Inventory: add and change workstations and peripherals, assignments and reviews, restore archived records, synchronize, change Inventory settings, and back up or restore Inventory. A backup contains every Inventory record, including devices outside the user's device groups, so grant this only to people you trust with all of them.
+- **Manage inventory**: full access to Inventory: add and change workstations and peripherals, assignments and reviews, delete older MeshCentral records (this also needs MeshCentral's **Uninstall Agent / Delete Device** right for the device), restore archived records, synchronize, change Inventory settings, and back up or restore Inventory. A backup contains every Inventory record, including devices outside the user's device groups, so grant this only to people you trust with all of them.
 - **Synchronize inventory**: only run a full synchronization.
 
 Workstations added by hand are visible to everyone who can view Inventory. Workstations with an agent follow the user's MeshCentral device groups.

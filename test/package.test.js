@@ -830,7 +830,7 @@ test('automatic workstation updates reject invalid dates without writing', async
         }, session);
     });
     assert.equal(assignedResponse.ok, false);
-    assert.match(assignedResponse.error, /requires an assignee/);
+    assert.match(assignedResponse.error, /Assign a user before/);
     assert.equal(writes, 0);
 });
 
@@ -1282,6 +1282,69 @@ test('inventory list overlays live connectivity and reports every current MeshCe
     assert.equal(response.result.assets[0].linkedNodeCount, 2);
     assert.deepEqual(response.result.assets[0].linkedNodes.map((node) => [node.name, node.online]), [['DEMO-LAP-027', true], ['DEMO-LAP-027 old', false]]);
     assert.equal(response.result.summary.review, 1);
+});
+
+test('reviews can be cleared and older MeshCentral records deleted, within the user\'s rights', async () => {
+    const records = new Map(), nodes = new Set(['node//old', 'node//new']), rights = { value: 0x8000 };
+    const put = (id, extra) => records.set(id, Object.assign({
+        _id: id, type: 'inventoryasset', domain: '', assetKind: 'workstation', source: 'automatic', meshid: 'mesh//one', nodeid: '', nodeids: [], name: id.split('//')[1],
+        status: 'Available', identity: { serial: '', uuid: '' }, automatic: { nodeExists: true }, manual: {}, assignment: { mode: 'unassigned', assignees: [], pending: [] }, reviews: [], identityConflicts: [], duplicateConflicts: [], history: []
+    }, extra));
+    put('inventoryasset//pc', { nodeid: 'node//old', nodeids: ['node//old', 'node//new'], identity: { serial: 'SERIAL-9', uuid: '' }, duplicateConflicts: [{ kind: 'automatic-identity-duplicate', otherAssetId: 'inventoryasset//x', matches: ['serial'] }] });
+    put('inventoryasset//bare', { nodeid: 'node//bare', nodeids: ['node//bare'] });
+    put('inventoryasset//hidden', { meshid: 'mesh//two' });
+    const database = {
+        Get(id, callback) { callback(null, id.startsWith('node/') ? (nodes.has(id) ? [{ _id: id }] : []) : records.has(id) ? [JSON.parse(JSON.stringify(records.get(id)))] : []); },
+        GetAllTypeNoTypeField(type, domain, callback) {
+            if (type === 'node') return callback(null, [...nodes].map((id) => ({ _id: id, domain: '', meshid: 'mesh//one', name: id.slice(6) })));
+            if (type === 'lastconnect') return callback(null, [{ _id: 'lcnode//old', time: 5 }]);
+            callback(null, type === 'inventoryasset' ? [...records.values()] : []);
+        },
+        Set(document, callback) { records.set(document._id, JSON.parse(JSON.stringify(document))); callback(null); }, Remove() {}
+    };
+    let allowed = true;
+    const plugin = require('../inventory').inventory({
+        parent: { db: database, GetConnectivityState: (id) => ({ connectivity: id === 'node//new' ? 1 : 0 }), config: { domains: { '': {} } },
+            webserver: { GetAllMeshIdWithRights: () => ['mesh//one'], GetNodeRights: () => rights.value, meshes: { 'mesh//one': { name: 'One' } }, wsagents: {} } },
+        registerPermissions() {}, getAccessPermissions: () => Promise.resolve((name) => name === 'can_view' || allowed)
+    });
+    const session = { domain: { id: '' }, user: { _id: 'user//manager', domain: '', siteadmin: 0 }, ws: { send(message) { session.response(JSON.parse(message)); } } };
+    const invoke = (pluginaction, extra) => new Promise((resolve) => { session.response = resolve; plugin.serveraction({ requestId: 'r', pluginaction, ...extra }, session); });
+    const pc = { assetId: 'inventoryasset//pc' };
+
+    let list = (await invoke('list')).result;
+    assert.equal(list.summary.review, 2);
+    let response = await invoke('review', { ...pc, reviewAction: 'reviewed', reason: 'multiple-records' });
+    assert.deepEqual(response.result.asset.reviewed.map((item) => [item.reason, item.by]), [['multiple-records', 'user//manager']]);
+    assert.equal((await invoke('review', { ...pc, reviewAction: 'reviewed', reason: 'identity-missing' })).ok, false, 'a reason that does not apply');
+    assert.equal((await invoke('review', { ...pc, reviewAction: 'reopen', reason: 'multiple-records' })).result.asset.reviewed.length, 0);
+
+    response = await invoke('review-bulk', { items: [{ ...pc, reasons: ['multiple-records', 'duplicate-asset'] }, { assetId: 'inventoryasset//bare', reasons: ['identity-missing'] }, { assetId: 'inventoryasset//hidden', reasons: ['identity-missing'] }] });
+    assert.equal(response.result.failed, 1, 'a workstation outside the user\'s device groups');
+    assert.equal(records.get('inventoryasset//hidden').reviewed, undefined);
+    list = (await invoke('list')).result;
+    assert.equal(list.summary.review, 0);
+
+    // A change brings the review back.
+    records.get('inventoryasset//pc').duplicateConflicts.push({ kind: 'automatic-identity-duplicate', otherAssetId: 'inventoryasset//y', matches: ['serial'] });
+    assert.equal((await invoke('list')).result.summary.review, 1);
+
+    const plan = (await invoke('get', pc)).result.asset.oldRecords;
+    assert.deepEqual(plan, { keep: 'node//new', remove: ['node//old'] });
+    assert.equal((await invoke('old-records-done', pc)).ok, false, 'nothing was confirmed');
+    assert.equal((await invoke('old-records-check', { ...pc, keep: 'node//old', nodeids: ['node//new'] })).ok, false, 'never the current record');
+    rights.value = 0x100008;
+    assert.equal((await invoke('old-records-check', { ...pc, keep: plan.keep, nodeids: plan.remove })).ok, false, 'needs the MeshCentral right');
+    rights.value = 0x8000; allowed = false;
+    for (const [action, extra] of [['old-records-check', { keep: plan.keep, nodeids: plan.remove }], ['review', { reviewAction: 'reviewed', reason: 'duplicate-asset' }]]) assert.equal((await invoke(action, { ...pc, ...extra })).ok, false, action);
+    allowed = true;
+    assert.deepEqual((await invoke('old-records-check', { ...pc, keep: plan.keep, nodeids: plan.remove })).result.nodeids, ['node//old']);
+    nodes.delete('node//old');
+    response = await invoke('old-records-done', pc);
+    assert.equal(response.result.removed, 1);
+    assert.equal(response.result.asset.nodeid, 'node//new');
+    assert.equal(response.result.asset.linkedNodeCount, 1);
+    assert.ok(records.get('inventoryasset//pc').history.some((item) => item.action === 'node.removed' && item.actor === 'user//manager'));
 });
 
 test('dashboard search is limited to asset name and assigned user', () => {

@@ -99,6 +99,8 @@ window.hostPage = (function () {
         .inv-table.fit td:not(:last-child) { max-width: 360px; overflow: hidden; text-overflow: ellipsis; }
         html.inv-classic .inv-table th, html.inv-classic .inv-table td, html.inv-classic .inv-preview th, html.inv-classic .inv-preview td { padding: 4px 6px; }
         .inv-table tbody tr { cursor: pointer; }
+        .inv-table.fit th.inv-check, .inv-table.fit td.inv-check { width: 1%; padding-right: 6px; cursor: default; }
+        #reviewModalBody ul { margin: 0 0 10px; padding-left: 20px; }
         .inv-device-cell { min-width: 140px; }
         .inv-device, .inv-device-cell .inv-muted { font-weight: bold; white-space: nowrap; }
         .inv-device-cell .inv-muted { font-weight: normal; }
@@ -293,6 +295,21 @@ window.hostPage = (function () {
         </div>
 
         <div class="inv-toolbar inv-hidden" id="activeFilters"></div>
+        <div class="inv-toolbar inv-hidden" id="reviewTools">
+            <button class="inv-button" id="markReviewedButton" type="button" disabled>Mark as reviewed</button>
+            <span class="inv-muted" id="reviewSelection"></span>
+        </div>
+
+        <div class="inv-modal-backdrop inv-hidden" id="reviewModal">
+            <div class="inv-modal inv-modal-small" role="dialog" aria-modal="true" aria-labelledby="reviewModalTitle">
+                <div class="inv-modal-header"><h2 id="reviewModalTitle">Mark as reviewed</h2><button class="inv-close" id="closeReviewModal" type="button" aria-label="Close">×</button></div>
+                <div class="inv-modal-body"><div id="reviewModalBody"></div></div>
+                <div class="inv-modal-footer">
+                    <button class="inv-button" id="cancelReview" type="button">Cancel</button>
+                    <button class="inv-button primary" id="confirmReview" type="button">Mark as reviewed</button>
+                </div>
+            </div>
+        </div>
 
         <div class="inv-modal-backdrop inv-hidden" id="filtersModal">
             <div class="inv-modal inv-modal-small" role="dialog" aria-modal="true" aria-labelledby="filtersModalTitle">
@@ -517,7 +534,7 @@ window.hostPage = (function () {
         assets: [], selected: null, permissions: boot.permissions || [], loading: false,
         cardFilter: '', pendingListRequestId: '', pendingRequests: {}, requestedAssetId: '', activeTab: 'workstations',
         peripheralTypes: boot.peripheralTypes || ['Mouse', 'Keyboard', 'Headset', 'Monitor', 'Other'], capabilities: {},
-        importRows: [], importPreview: [], keepAddAnother: false, page: 1, pageSize: 25, settings: null,
+        checked: {}, importRows: [], importPreview: [], keepAddAnother: false, page: 1, pageSize: 25, settings: null,
         detailBaseline: '', detailDirty: false, modalTrigger: null
     };
     var requestCounter = 0;
@@ -595,6 +612,9 @@ window.hostPage = (function () {
             'assignment': 'Updating assignment…',
             'identity': 'Updating hardware identity…',
             'review': 'Updating review status…',
+            'review-bulk': 'Updating review status…',
+            'old-records-check': 'Checking MeshCentral records…',
+            'old-records-done': 'Deleting older MeshCentral record…',
             'workstation-create': 'Adding workstation…',
             'peripheral-create': 'Adding peripheral…',
             'peripheral-preview': 'Validating CSV import…',
@@ -868,24 +888,38 @@ window.hostPage = (function () {
         return (assignment.mode === 'shared' ? 'Shared: ' : '') + names.join(', ');
     }
 
-    function reviewReasons(asset) {
-        var reasons = [];
-        if (((asset.assignment && asset.assignment.pending) || []).length > 0) reasons.push('New signed-in user');
-        if ((asset.identityConflicts || []).length > 0) reasons.push('Hardware identity conflict');
-        if ((asset.duplicateConflicts || []).length > 0) reasons.push('Possible duplicate asset');
-        if (Number(asset.linkedNodeCount) > 1) reasons.push('Multiple MeshCentral records (' + asset.linkedNodeCount + ')');
-        if (!isManualWorkstation(asset) && !isPeripheral(asset) && !value(asset.identity && asset.identity.serial) && !value(asset.identity && asset.identity.uuid)) reasons.push('Hardware identity unavailable');
+    function hasIdentity(asset) { return Boolean(value(asset.identity && asset.identity.serial) || value(asset.identity && asset.identity.uuid)); }
+    function reviewedEntry(asset, reason) { return (asset.reviewed || []).find(function (item) { return item.reason === reason; }); }
+
+    // Open review reasons. `clearable` ones can be marked as reviewed; the
+    // others need a decision on the workstation itself.
+    function reviewItems(asset) {
+        var items = [];
+        function add(id, label, clearable) {
+            if (!reviewedEntry(asset, id)) items.push({ id: id, label: label, clearable: clearable === true });
+        }
+        var conflicts = asset.identityConflicts || [];
+        if (((asset.assignment && asset.assignment.pending) || []).length > 0) add('new-user', 'New signed-in user');
+        if (conflicts.some(function (item) { return item.kind !== 'duplicate-match'; })) add('identity-mismatch', 'Hardware identity conflict');
+        if (conflicts.some(function (item) { return item.kind === 'duplicate-match'; })) add('identity-duplicate-match', 'Hardware identity conflict', true);
+        if ((asset.duplicateConflicts || []).length > 0) add('duplicate-asset', 'Possible duplicate asset', true);
+        if (Number(asset.linkedNodeCount) > 1) add('multiple-records', 'Multiple MeshCentral records (' + asset.linkedNodeCount + ')', true);
+        if (!isManualWorkstation(asset) && !isPeripheral(asset) && !hasIdentity(asset)) add('identity-missing', 'Hardware identity unavailable', true);
         var labels = {
             'stale-device': 'Agent stale',
             'node-missing': 'MeshCentral node missing',
-            'assignment-missing': 'Assigned without an assignee',
             'archived-returned': 'Archived agent returned',
             'duplicate-records-consolidated': 'Duplicate records consolidated'
         };
         (asset.reviews || []).forEach(function (item) {
-            if (item.snoozedUntil && Date.parse(item.snoozedUntil + 'T23:59:59Z') >= Date.now()) return;
-            reasons.push(labels[item.reason] || item.reason);
+            if (!labels[item.reason] || (item.snoozedUntil && Date.parse(item.snoozedUntil + 'T23:59:59Z') >= Date.now())) return;
+            add(item.reason, labels[item.reason], item.reason === 'duplicate-records-consolidated');
         });
+        return items;
+    }
+
+    function reviewReasons(asset) {
+        var reasons = reviewItems(asset).map(function (item) { return item.label; });
         return reasons.filter(function (reason, index) { return reasons.indexOf(reason) === index; });
     }
 
@@ -1024,6 +1058,70 @@ window.hostPage = (function () {
     }
     function filterCopies() { return Array.prototype.slice.call(byId('filtersForm').querySelectorAll('select')); }
 
+    // Selecting is part of the Needs review list only.
+    function reviewSelecting() {
+        return state.activeTab === 'workstations' && can('can_manage') && (state.cardFilter === 'review' || byId('reviewFilter').value === 'review');
+    }
+    // The reasons Mark as reviewed clears, or null when there are none.
+    function clearableReasons(asset) {
+        var items = reviewItems(asset).filter(function (item) { return item.clearable; });
+        return items.length ? items : null;
+    }
+    function checkCell(tag, label, assets) {
+        var cell = node(tag, 'inv-check'), box = document.createElement('input');
+        box.type = 'checkbox';
+        box.setAttribute('aria-label', label);
+        box.disabled = !assets.length;
+        if (box.disabled && tag === 'td') cell.title = 'Open this workstation to decide.';
+        box.checked = assets.length > 0 && assets.every(function (asset) { return state.checked[asset.id]; });
+        box.addEventListener('change', function () {
+            assets.forEach(function (asset) { if (box.checked) state.checked[asset.id] = true; else delete state.checked[asset.id]; });
+            renderRows();
+        });
+        cell.addEventListener('click', function (event) { event.stopPropagation(); });
+        cell.appendChild(box);
+        return cell;
+    }
+    function checkedAssets() { return filteredAssets().filter(function (asset) { return state.checked[asset.id] && clearableReasons(asset); }); }
+    function renderReviewTools(selecting) {
+        byId('reviewTools').classList.toggle('inv-hidden', !selecting);
+        if (!selecting) { state.checked = {}; return; }
+        var count = checkedAssets().length;
+        byId('markReviewedButton').disabled = !count;
+        byId('reviewSelection').textContent = count ? count + ' selected' : 'Select workstations to mark as reviewed.';
+    }
+    function openReviewModal() {
+        var assets = checkedAssets(), counts = {}, remaining = 0, body = byId('reviewModalBody');
+        if (!assets.length) return;
+        assets.forEach(function (asset) {
+            clearableReasons(asset).forEach(function (item) {
+                var label = item.label.replace(/ \(\d+\)$/, '');
+                counts[label] = (counts[label] || 0) + 1;
+            });
+            if (reviewItems(asset).some(function (item) { return !item.clearable; })) remaining++;
+        });
+        clear(body);
+        body.appendChild(node('p', '', 'This clears the following reasons on ' + assets.length + ' workstation' + (assets.length === 1 ? '' : 's') + ':'));
+        var list = node('ul');
+        Object.keys(counts).forEach(function (label) { list.appendChild(node('li', '', label + ': ' + counts[label])); });
+        body.appendChild(list);
+        body.appendChild(node('p', 'inv-muted', 'A reason returns if something new is found, such as another duplicate.'));
+        if (remaining) body.appendChild(node('p', '', remaining + ' of them will stay in Needs review because another reason needs a decision.'));
+        state.modalTrigger = document.activeElement;
+        byId('reviewModal').classList.remove('inv-hidden');
+        byId('confirmReview').focus();
+    }
+    function closeReviewModal() {
+        byId('reviewModal').classList.add('inv-hidden');
+        if (state.modalTrigger && state.modalTrigger.focus) state.modalTrigger.focus();
+        state.modalTrigger = null;
+    }
+    function markCheckedReviewed() {
+        var items = checkedAssets().map(function (asset) { return { assetId: asset.id, reasons: clearableReasons(asset).map(function (item) { return item.id; }) }; });
+        closeReviewModal();
+        if (items.length) send('review-bulk', { items: items });
+    }
+
     function renderRows() {
         renderFilters();
         var filtered = filteredAssets();
@@ -1045,7 +1143,10 @@ window.hostPage = (function () {
             cell.setAttribute('scope', 'col');
             header.appendChild(cell);
         });
+        var selecting = reviewSelecting();
+        if (selecting) header.insertBefore(checkCell('th', 'Select all on this page', assets.filter(clearableReasons)), header.firstChild);
         head.appendChild(header);
+        renderReviewTools(selecting);
         byId('resultCount').textContent = filtered.length ? ((start + 1) + '–' + (start + assets.length) + ' of ' + filtered.length) : '0 results';
         byId('previousPage').disabled = state.page <= 1;
         byId('nextPage').disabled = state.page >= pages;
@@ -1059,7 +1160,7 @@ window.hostPage = (function () {
             row.setAttribute('role', 'link');
             row.setAttribute('aria-label', 'Open ' + value(asset.name, isPeripheral(asset) ? 'unnamed peripheral' : 'unnamed device'));
             row.addEventListener('keydown', function (event) {
-                if (event.key === 'Enter' || event.key === ' ') {
+                if (event.target === row && (event.key === 'Enter' || event.key === ' ')) {
                     event.preventDefault();
                     openAsset(asset.id);
                 }
@@ -1109,6 +1210,7 @@ window.hostPage = (function () {
                 reviewCell.appendChild(reviewBadge);
             }
             row.appendChild(reviewCell);
+            if (selecting) row.insertBefore(checkCell('td', 'Select ' + value(asset.name, 'unnamed device'), clearableReasons(asset) ? [asset] : []), row.firstChild);
             body.appendChild(row);
         });
     }
@@ -1174,6 +1276,7 @@ window.hostPage = (function () {
             if (conflict.assetIds) detail += ' (' + conflict.assetIds.join(', ') + ')';
             var conflictLine = node('div', 'inv-user');
             conflictLine.appendChild(node('div', 'inv-review', detail));
+            if (conflict.kind === 'duplicate-match') conflictLine = reviewLine(asset, 'identity-duplicate-match', detail);
             if (can('can_manage') && (conflict.kind === 'uuid-mismatch' || conflict.kind === 'serial-mismatch')) {
                 var conflictActions = node('div', 'inv-user-actions');
                 var accept = node('button', 'inv-button small', 'Accept reported');
@@ -1193,23 +1296,69 @@ window.hostPage = (function () {
             review.appendChild(conflictLine);
         });
 
-        (asset.duplicateConflicts || []).forEach(function (conflict) {
+        (asset.duplicateConflicts || []).forEach(function (conflict, index) {
             var matches = (conflict.matches || []).join(', ');
             var conflicts = (conflict.conflicts || []).join(', ');
             var source = conflict.otherSource === 'manual' ? 'manual' : 'automatic';
-            review.appendChild(node('div', 'inv-review', 'Possible duplicate ' + source + ' workstation: ' + value(conflict.otherName, conflict.otherAssetId) + (matches ? ' (matching ' + matches + ')' : '') + (conflicts ? ' (conflicting ' + conflicts + ')' : '')));
+            var duplicateText = 'Possible duplicate ' + source + ' workstation: ' + value(conflict.otherName, conflict.otherAssetId) + (matches ? ' (matching ' + matches + ')' : '') + (conflicts ? ' (conflicting ' + conflicts + ')' : '');
+            // One button covers all duplicates of this workstation.
+            review.appendChild(index === 0 ? reviewLine(asset, 'duplicate-asset', duplicateText) : node('div', reviewedEntry(asset, 'duplicate-asset') ? 'inv-muted' : 'inv-review', duplicateText));
         });
         if (Number(asset.linkedNodeCount) > 1) {
-            review.appendChild(node('h3', 'inv-review', 'Multiple MeshCentral device records'));
-            review.appendChild(node('div', 'inv-muted', asset.linkedNodeCount + ' MeshCentral records are linked to this physical asset. Remove obsolete records from My Devices after verification.'));
+            var recordsLine = reviewLine(asset, 'multiple-records', asset.linkedNodeCount + ' MeshCentral records are linked to this workstation.');
+            review.appendChild(recordsLine);
             (asset.linkedNodes || []).forEach(function (linked) {
                 review.appendChild(node('div', linked.online ? 'inv-online' : 'inv-muted', value(linked.name, linked.id) + ' · ' + (linked.online ? 'Online' : 'Offline') + (linked.lastSeen ? ' · Last seen ' + formatDate(linked.lastSeen) : '')));
             });
+            if (can('can_manage')) {
+                if (asset.oldRecords) {
+                    var count = asset.oldRecords.remove.length;
+                    var removeOld = node('button', 'inv-button small danger', count === 1 ? 'Delete older record' : 'Delete ' + count + ' older records');
+                    removeOld.type = 'button';
+                    removeOld.addEventListener('click', function () { deleteOldRecords(asset); });
+                    recordsLine.lastChild.insertBefore(removeOld, recordsLine.lastChild.firstChild);
+                } else {
+                    var online = (asset.linkedNodes || []).filter(function (linked) { return linked.online; }).length;
+                    review.appendChild(node('div', 'inv-muted', online > 1 ? 'Records that are online cannot be deleted here.'
+                        : (asset.linkedNodes || []).some(function (linked) { return linked.online || linked.lastSeen; }) ? 'To delete the older record, you need the "Uninstall Agent / Delete Device" right for it in MeshCentral.'
+                        : 'MeshCentral does not know when these records were last online, so Inventory cannot tell which one is older.'));
+                }
+            }
         }
         if (!isManualWorkstation(asset) && !isPeripheral(asset) && !value(asset.identity && asset.identity.serial) && !value(asset.identity && asset.identity.uuid)) {
-            review.appendChild(node('div', 'inv-review', 'Hardware identity unavailable: this device has neither a valid serial number nor UUID, so a replacement MeshCentral node cannot be matched automatically.'));
+            review.appendChild(reviewLine(asset, 'identity-missing', 'Hardware identity unavailable: this device has neither a valid serial number nor UUID, so a replacement MeshCentral node cannot be matched automatically.'));
         }
         renderConditionReviews(asset);
+    }
+
+    // A review reason with its Mark as reviewed or Review again button.
+    function reviewLine(asset, reason, message) {
+        var entry = reviewedEntry(asset, reason);
+        var line = node('div', 'inv-user'), info = node('div'), actions = node('div', 'inv-user-actions');
+        info.appendChild(node('div', entry ? 'inv-muted' : 'inv-review', message));
+        if (entry) info.appendChild(node('div', 'inv-muted', 'Reviewed by ' + actorName(entry.by) + ' on ' + formatDate(entry.at)));
+        line.appendChild(info);
+        if (can('can_manage')) {
+            var button = node('button', 'inv-button small', entry ? 'Review again' : 'Mark as reviewed');
+            button.type = 'button';
+            button.addEventListener('click', function () { reviewAction(entry ? 'reopen' : 'reviewed', reason); });
+            actions.appendChild(button);
+        }
+        line.appendChild(actions);
+        return line;
+    }
+
+    function deleteOldRecords(asset) {
+        var plan = asset.oldRecords;
+        function describe(id) {
+            var linked = asset.linkedNodes.find(function (item) { return item.id === id; });
+            return value(linked.name, 'Unnamed device') + ' (' + (linked.online ? 'online' : linked.lastSeen ? 'last seen ' + formatDate(linked.lastSeen) : 'last seen unknown') + ')';
+        }
+        if (state.detailDirty && !window.confirm('Discard your unsaved changes?')) return;
+        var one = plan.remove.length === 1;
+        if (!window.confirm('Delete ' + (one ? 'the older MeshCentral record' : plan.remove.length + ' older MeshCentral records') + ' of this workstation?\n\nDelete:\n' + plan.remove.map(describe).join('\n')
+            + '\n\nKeep:\n' + describe(plan.keep) + '\n\nMeshCentral also deletes the events, notes and hardware details of the deleted record' + (one ? '' : 's') + '. This cannot be undone. The Inventory record is kept.')) return;
+        send('old-records-check', { assetId: asset.id, keep: plan.keep, nodeids: plan.remove });
     }
 
     function reviewAction(action, reason, until) {
@@ -1225,11 +1374,11 @@ window.hostPage = (function () {
             var messages = {
                 'stale-device': 'Agent has been offline beyond the stale threshold.',
                 'node-missing': 'MeshCentral node is missing. The inventory record is retained.',
-                'assignment-missing': 'Lifecycle is Assigned, but no user is assigned.',
                 'archived-returned': 'An archived agent has returned. Restore this record after review.',
                 'duplicate-records-consolidated': value(item.details, 'Duplicate automatic inventory records were consolidated after matching their hardware identity. Verify the linked MeshCentral records.')
             };
-            var label = messages[item.reason] || item.reason;
+            if (!messages[item.reason]) return;
+            var label = messages[item.reason];
             if (item.snoozedUntil && Date.parse(item.snoozedUntil + 'T23:59:59Z') > Date.now()) label += ' Snoozed until ' + item.snoozedUntil + '.';
             line.appendChild(node('div', 'inv-review', label));
             if (can('can_manage')) {
@@ -1240,7 +1389,6 @@ window.hostPage = (function () {
                     button.addEventListener('click', action);
                     actions.appendChild(button);
                 }
-                if (item.reason === 'assignment-missing') addAction('Assign user', function () { byId('manualAssignee').focus(); });
                 if (item.reason === 'duplicate-records-consolidated') addAction('Acknowledge', function () { reviewAction('acknowledge', item.reason); });
                 if (item.reason === 'stale-device' || item.reason === 'node-missing') {
                     addAction('Keep active', function () { reviewAction('acknowledge', item.reason); });
@@ -1263,6 +1411,9 @@ window.hostPage = (function () {
             container.appendChild(restore);
         }
     }
+
+    // Actors are stored as MeshCentral user ids (user//name); people see the name.
+    function actorName(actor) { return value(actor, 'system').replace(/^user\/[^/]*\//, ''); }
 
     function renderHistory(asset) {
         var container = byId('historyList');
@@ -1294,6 +1445,9 @@ window.hostPage = (function () {
             'identity.merge-repaired': 'Duplicate records repaired',
             'lifecycle.changed': 'Status changed',
             'node.linked': 'MeshCentral node linked',
+            'node.removed': 'Older MeshCentral record deleted',
+            'review.reviewed': 'Marked as reviewed',
+            'review.reopened': 'Returned to review',
             'node.unlinked': 'MeshCentral node unlinked',
             'peripheral.updated': 'Peripheral updated',
             'workstation.created': 'Workstation created',
@@ -1302,8 +1456,6 @@ window.hostPage = (function () {
             'workstation.duplicate-detected': 'Duplicate detected',
             'workstation.updated': 'Workstation updated'
         };
-        // Actors are stored as MeshCentral user ids (user//name); people see the name.
-        function actorName(actor) { return value(actor, 'system').replace(/^user\/[^/]*\//, ''); }
         function historyLabel(action) {
             if (historyLabels[action]) return historyLabels[action];
             return value(action, 'Inventory activity').replace(/[._-]+/g, ' ').replace(/^\w/, function (letter) { return letter.toUpperCase(); });
@@ -1334,6 +1486,23 @@ window.hostPage = (function () {
             item.appendChild(node('div', '', entry.details));
             item.appendChild(node('div', 'inv-muted', formatDate(entry.at) + ' · ' + actorName(entry.actor)));
             container.appendChild(item);
+        });
+    }
+
+    // Assigned can only be chosen when a user is assigned.
+    function syncAssignedOption(select, hasUser) {
+        var option = Array.prototype.find.call(select.options, function (item) { return item.value === 'Assigned'; });
+        if (!option) return;
+        option.disabled = !hasUser;
+        option.textContent = hasUser ? 'Assigned' : 'Assigned (assign a user first)';
+    }
+    // Entering a user sets Assigned; removing the user sets Available.
+    function followUser(input, select) {
+        input.addEventListener('input', function () {
+            var hasUser = Boolean(input.value.trim());
+            syncAssignedOption(select, hasUser);
+            if (hasUser) select.value = 'Assigned';
+            else if (select.value === 'Assigned') select.value = 'Available';
         });
     }
 
@@ -1415,6 +1584,7 @@ window.hostPage = (function () {
             addField(hardware, 'MeshCentral node', asset.nodeid, 'inv-mono');
         }
 
+        syncAssignedOption(byId('statusInput'), (asset.assignment && asset.assignment.assignees || []).length > 0);
         renderAssignment(asset);
         renderHistory(asset);
         byId('saveButton').style.display = can('can_manage') ? '' : 'none';
@@ -1599,6 +1769,7 @@ window.hostPage = (function () {
     function resetWorkstationForm() {
         ['addWorkstationName', 'addWorkstationAssetTag', 'addWorkstationSerial', 'addWorkstationUuid', 'addWorkstationManufacturer', 'addWorkstationModel', 'addWorkstationOs', 'addWorkstationUser', 'addWorkstationLocation', 'addWorkstationPurchaseDate', 'addWorkstationWarrantyEnd', 'addWorkstationNotes'].forEach(function (id) { byId(id).value = ''; });
         byId('addWorkstationStatus').value = 'Available';
+        syncAssignedOption(byId('addWorkstationStatus'), false);
         byId('workstationModal').querySelectorAll('.inv-form-group[open]').forEach(function (group) { group.open = false; });
     }
 
@@ -1647,6 +1818,7 @@ window.hostPage = (function () {
         byId('addType').value = state.peripheralTypes[0] || 'Mouse';
         byId('addWorkstation').value = '';
         byId('addStatus').value = 'Available';
+        syncAssignedOption(byId('addStatus'), false);
         byId('peripheralModal').querySelectorAll('.inv-form-group[open]').forEach(function (group) { group.open = false; });
     }
 
@@ -1856,6 +2028,21 @@ window.hostPage = (function () {
             renderSummary();
             renderRows();
             renderDetail(asset);
+            if (result.left) showToast('MeshCentral did not delete ' + result.left + ' of the older records. Check your device rights in MeshCentral.', true);
+            else if (result.removed) showToast(result.removed === 1 ? 'Older MeshCentral record deleted.' : result.removed + ' older MeshCentral records deleted.');
+        } else if (result.kind === 'old-records-confirmed') {
+            window.parent.meshserver.send({ action: 'removedevices', nodeids: result.nodeids });
+            send('old-records-done', { assetId: result.assetId });
+        } else if (result.kind === 'reviewed') {
+            result.assets.forEach(function (asset) {
+                var index = state.assets.findIndex(function (item) { return item.id === asset.id; });
+                if (index >= 0) state.assets[index] = asset;
+            });
+            state.checked = {};
+            renderSummary();
+            renderRows();
+            var done = result.assets.length;
+            showToast(result.failed ? result.failed + ' of the selected workstations could not be updated. Refresh and try again.' : 'Marked ' + done + ' workstation' + (done === 1 ? '' : 's') + ' as reviewed.', Boolean(result.failed));
         } else if (result.kind === 'deleted') {
             state.assets = state.assets.filter(function (asset) { return asset.id !== result.assetId; });
             closeDetail();
@@ -1958,6 +2145,10 @@ window.hostPage = (function () {
         byId('reviewFilter').addEventListener('change', function () { state.page = 1; state.cardFilter = ''; renderSummary(); renderRows(); });
         byId('presenceFilter').addEventListener('change', function () { state.page = 1; renderRows(); });
         byId('recordFilter').addEventListener('change', function () { state.page = 1; state.cardFilter = ''; renderSummary(); renderRows(); });
+        byId('markReviewedButton').addEventListener('click', openReviewModal);
+        byId('closeReviewModal').addEventListener('click', closeReviewModal);
+        byId('cancelReview').addEventListener('click', closeReviewModal);
+        byId('confirmReview').addEventListener('click', markCheckedReviewed);
         byId('filtersButton').addEventListener('click', openFiltersModal);
         byId('closeFiltersModal').addEventListener('click', closeFiltersModal);
         byId('cancelFilters').addEventListener('click', closeFiltersModal);
@@ -2009,22 +2200,10 @@ window.hostPage = (function () {
         byId('closeImportModal').addEventListener('click', closeImportModal);
         byId('cancelImport').addEventListener('click', closeImportModal);
         byId('confirmImport').addEventListener('click', function () { send('peripheral-import', { rows: state.importRows }); });
-        byId('addAssignedUser').addEventListener('input', function () {
-            if (this.value.trim()) byId('addStatus').value = 'Assigned';
-            else if (byId('addStatus').value === 'Assigned') byId('addStatus').value = 'Available';
-        });
-        byId('addWorkstationUser').addEventListener('input', function () {
-            if (this.value.trim()) byId('addWorkstationStatus').value = 'Assigned';
-            else if (byId('addWorkstationStatus').value === 'Assigned') byId('addWorkstationStatus').value = 'Available';
-        });
-        byId('workstationUserInput').addEventListener('input', function () {
-            if (this.value.trim()) byId('statusInput').value = 'Assigned';
-            else if (byId('statusInput').value === 'Assigned') byId('statusInput').value = 'Available';
-        });
-        byId('peripheralUserInput').addEventListener('input', function () {
-            if (this.value.trim()) byId('statusInput').value = 'Assigned';
-            else if (byId('statusInput').value === 'Assigned') byId('statusInput').value = 'Available';
-        });
+        followUser(byId('addAssignedUser'), byId('addStatus'));
+        followUser(byId('addWorkstationUser'), byId('addWorkstationStatus'));
+        followUser(byId('workstationUserInput'), byId('statusInput'));
+        followUser(byId('peripheralUserInput'), byId('statusInput'));
         byId('openDeviceButton').addEventListener('click', function () {
             if (state.selected && state.selected.nodeid && window.parent.gotoDevice) window.parent.gotoDevice(state.selected.nodeid, 10);
         });
@@ -2038,6 +2217,7 @@ window.hostPage = (function () {
                     else if (modal.id === 'importModal') closeImportModal();
                     else if (modal.id === 'settingsModal') closeSettingsModal();
                     else if (modal.id === 'filtersModal') closeFiltersModal();
+                    else if (modal.id === 'reviewModal') closeReviewModal();
                 } else {
                     byId('dashboardMoreMenu').open = false;
                     byId('detailMoreMenu').open = false;
