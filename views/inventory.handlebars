@@ -76,7 +76,8 @@ window.hostPage = (function () {
         .inv-hidden { display: none !important; }
         /* The Audit log tab uses the same page with its own toolbar and table. */
         .inv-dashboard:not(.auditing) .inv-audit, .inv-dashboard.auditing #summaryCards, .inv-dashboard.auditing #assetToolbar, .inv-dashboard.auditing #activeFilters,
-        .inv-dashboard.auditing #reviewTools, .inv-dashboard.auditing #assetTable { display: none !important; }
+        .inv-dashboard.auditing #reviewTools, .inv-dashboard.auditing #assetTable, .inv-dashboard:not(.inv-settings-open) #settingsPage, .inv-dashboard.inv-settings-open #summaryCards, .inv-dashboard.inv-settings-open #assetToolbar,
+        .inv-dashboard.inv-settings-open #activeFilters, .inv-dashboard.inv-settings-open #reviewTools, .inv-dashboard.inv-settings-open #assetTable { display: none !important; }
         #auditTable tbody tr:not(.can-open) { cursor: default; }
         .inv-table.fit #auditRows td:last-child { white-space: normal; min-width: 260px; padding-right: 16px; overflow-wrap: anywhere; }
         .inv-tabbar { display: flex; gap: 12px; align-items: flex-end; justify-content: space-between; margin-bottom: 10px; }
@@ -141,6 +142,10 @@ window.hostPage = (function () {
         .inv-user-actions { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
         .inv-button { white-space: nowrap; }
         .inv-user > :first-child { min-width: 0; overflow-wrap: anywhere; }
+        .inv-review-line { display: flex; align-items: center; gap: 10px; padding: 2px 0; }
+        .inv-review-detail { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+        .inv-review-line .inv-user-actions { flex: 0 0 auto; flex-wrap: nowrap; }
+        .inv-table.fit td.inv-review-cell { max-width: 0; min-width: 620px; padding-right: 16px; }
         .inv-user > .inv-user-actions { flex: 0 0 auto; max-width: 65%; }
         #manualAssignment .inv-user-actions { flex-wrap: nowrap; }
         #manualAssignee { flex: 1 1 auto; min-width: 0; }
@@ -181,9 +186,12 @@ window.hostPage = (function () {
         html.inv-classic .inv-modal-body { padding: 4px 4px 8px; }
         html.inv-classic .inv-modal-footer { padding: 8px 12px; }
         html.inv-classic .inv-close { border: 0; background: none; color: inherit; font-size: 1.3em; line-height: 1; cursor: pointer; }
+        .inv-settings-panel { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 0 16px 16px 0; }
+        .inv-settings-panel > * { max-width: 900px; }
         .inv-settings-panel h3 { margin: 0 0 10px; }
-        .inv-settings-panel #backupControls { margin-top: 16px; }
-        .inv-settings-panel #backupControls hr { display: none; }
+        .inv-settings-save { margin: 12px 0; }
+        .inv-settings-panel :disabled { opacity: .55; }
+        .inv-settings-panel #backupControls { margin-top: 24px; }
         .inv-import-summary { margin-bottom: 10px; font-weight: bold; }
         .inv-preview-wrap { max-height: 360px; overflow: auto; }
         @media (max-width: 1100px) {
@@ -211,6 +219,7 @@ window.hostPage = (function () {
                 <button class="inv-tab active" id="workstationsTab" type="button" role="tab" aria-selected="true">Workstations</button>
                 <button class="inv-tab" id="peripheralsTab" type="button" role="tab" aria-selected="false">Peripherals</button>
                 <button class="inv-tab inv-hidden" id="auditTab" type="button" role="tab" aria-selected="false">Audit log</button>
+                <button class="inv-tab inv-hidden" id="settingsTab" type="button" role="tab" aria-selected="false">Settings</button>
             </nav>
             <div class="inv-subtitle inv-hidden" id="inventorySubtitle"></div>
             <div class="inv-actions">
@@ -221,54 +230,11 @@ window.hostPage = (function () {
                         <button class="inv-button" id="exportButton" type="button" role="menuitem">Export CSV</button>
                         <button class="inv-button" id="templateButton" type="button" role="menuitem">Download CSV template</button>
                         <button class="inv-button" id="importButton" type="button" role="menuitem">Import CSV</button>
-                        <button class="inv-button" id="settingsButton" type="button" role="menuitem">Inventory settings</button>
                     </div>
                 </details>
                 <button class="inv-button primary" id="addWorkstationButton" type="button">Add workstation</button>
                 <button class="inv-button primary" id="addPeripheralButton" type="button">Add peripheral</button>
                 <input id="importFileInput" class="inv-hidden" type="file" accept=".csv,text/csv">
-            </div>
-        </div>
-
-        <div class="inv-modal-backdrop inv-hidden" id="settingsModal">
-            <div class="inv-modal" role="dialog" aria-modal="true" aria-labelledby="settingsModalTitle">
-                <div class="inv-modal-header"><h2 id="settingsModalTitle">Inventory settings</h2><button class="inv-close" id="closeSettingsModal" type="button" aria-label="Close">×</button></div>
-                <div class="inv-modal-body">
-                    <section class="inv-settings-panel" id="settingsPanel">
-                        <h3>Stale device policy</h3>
-                        <div class="inv-form-grid">
-                            <div class="inv-field"><label for="staleMode">Detection</label><select class="inv-select" id="staleMode"><option value="meshcentral">Follow MeshCentral removal settings</option><option value="custom">Custom threshold</option><option value="disabled">Disable stale detection</option></select></div>
-                            <div class="inv-field"><label for="staleDays">Custom threshold, days</label><input class="inv-input" id="staleDays" type="number" min="1" step="1" value="30"></div>
-                        </div>
-                        <p class="inv-muted">When MeshCentral auto-removal is off, the default threshold is 30 days. Missing nodes still require review.</p>
-                        <div class="inv-field">
-                            <label for="ignoredUsers">Ignored sign-in accounts (one per line)</label>
-                            <textarea class="inv-textarea" id="ignoredUsers" rows="4" placeholder="serviceaccount&#10;Administrator@example.test"></textarea>
-                            <span class="inv-muted">A plain username matches that name in any domain or UPN. A qualified name matches only the exact account. Ignored accounts are excluded from automatic assignment and signed-in user review.</span>
-                        </div>
-                        <p class="inv-review" id="settingsWarning"></p>
-                        <h3>Audit log</h3>
-                        <div class="inv-form-grid">
-                            <div class="inv-field"><label for="auditDays">Keep entries for</label><select class="inv-select" id="auditDays"><option value="90">90 days</option><option value="180">180 days</option><option value="365">1 year</option><option value="730">2 years</option><option value="1825">5 years</option><option value="0">Forever</option></select></div>
-                        </div>
-                        <p class="inv-muted">Older entries are deleted permanently at the next synchronization.</p>
-                        <div class="inv-hidden" id="backupControls">
-                            <hr>
-                            <h3>Full Inventory backup</h3>
-                            <p class="inv-muted">Download every Inventory record, including workstations, peripherals, archived records, settings, migration state, and preservation copies. MeshCentral nodes, users, server settings and the audit log are not included.</p>
-                            <div class="inv-actions">
-                                <button class="inv-button" id="downloadBackupButton" type="button">Download backup</button>
-                                <button class="inv-button" id="restoreBackupButton" type="button">Restore backup</button>
-                                <input id="restoreBackupInput" class="inv-hidden" type="file" accept=".json,application/json">
-                            </div>
-                            <p class="inv-muted">Restoring replaces all Inventory-owned records across every domain. The backup is fully validated before any database changes are made.</p>
-                        </div>
-                    </section>
-                </div>
-                <div class="inv-modal-footer">
-                    <button class="inv-button" id="cancelSettings" type="button">Close</button>
-                    <button class="inv-button primary" id="saveSettings" type="button">Save settings</button>
-                </div>
             </div>
         </div>
 
@@ -367,6 +333,37 @@ window.hostPage = (function () {
             </table>
             <div class="inv-empty" id="auditEmpty">Loading audit log…</div>
         </div>
+
+        <section class="inv-settings-panel" id="settingsPage">
+            <h3>Stale device policy</h3>
+            <div class="inv-form-grid">
+                <div class="inv-field"><label for="staleMode">Detection</label><select class="inv-select" id="staleMode"><option value="meshcentral">Follow MeshCentral removal settings</option><option value="custom">Custom threshold</option><option value="disabled">Disable stale detection</option></select></div>
+                <div class="inv-field"><label for="staleDays">Custom threshold, days</label><input class="inv-input" id="staleDays" type="number" min="1" step="1" value="30"></div>
+            </div>
+            <p class="inv-muted">When MeshCentral auto-removal is off, the default threshold is 30 days. Missing nodes still require review.</p>
+            <div class="inv-field">
+                <label for="ignoredUsers">Ignored sign-in accounts (one per line)</label>
+                <textarea class="inv-textarea" id="ignoredUsers" rows="4" placeholder="serviceaccount&#10;Administrator@example.test"></textarea>
+                <span class="inv-muted">A plain username matches that name in any domain or UPN. A qualified name matches only the exact account. Ignored accounts are excluded from automatic assignment and signed-in user review.</span>
+            </div>
+            <p class="inv-review" id="settingsWarning"></p>
+            <h3>Audit log</h3>
+            <div class="inv-form-grid">
+                <div class="inv-field"><label for="auditDays">Keep entries for</label><select class="inv-select" id="auditDays"><option value="90">90 days</option><option value="180">180 days</option><option value="365">1 year</option><option value="730">2 years</option><option value="1825">5 years</option><option value="0">Forever</option></select></div>
+            </div>
+            <p class="inv-muted">Older entries are deleted permanently at the next synchronization.</p>
+            <div class="inv-actions inv-settings-save"><button class="inv-button primary" id="saveSettings" type="button" disabled>Save settings</button><span class="inv-muted" id="settingsState"></span></div>
+            <div class="inv-hidden" id="backupControls">
+                <h3>Full Inventory backup</h3>
+                <p class="inv-muted">Download every Inventory record, including workstations, peripherals, archived records, settings, migration state, and preservation copies. MeshCentral nodes, users, server settings and the audit log are not included.</p>
+                <div class="inv-actions">
+                    <button class="inv-button" id="downloadBackupButton" type="button">Download backup</button>
+                    <button class="inv-button" id="restoreBackupButton" type="button">Restore backup</button>
+                    <input id="restoreBackupInput" class="inv-hidden" type="file" accept=".json,application/json">
+                </div>
+                <p class="inv-muted">Restoring replaces all Inventory-owned records across every domain. The backup is fully validated before any database changes are made.</p>
+            </div>
+        </section>
 
         <div class="inv-table-wrap" id="assetTable">
             <table class="inv-table fit">
@@ -754,7 +751,7 @@ window.hostPage = (function () {
         if (boot.mode === 'device') return 'workstations';
         try {
             var tab = new URL(window.parent.location.href).searchParams.get('inventorytab');
-            return tab === 'peripherals' || (tab === 'audit' && can('can_manage')) ? tab : 'workstations';
+            return tab === 'peripherals' || ((tab === 'audit' || tab === 'settings') && can('can_manage')) ? tab : 'workstations';
         }
         catch (error) { return 'workstations'; }
     }
@@ -774,7 +771,11 @@ window.hostPage = (function () {
     }
 
     function setActiveTab(tab, updateUrl) {
-        var nextTab = tab === 'peripherals' || (tab === 'audit' && can('can_manage')) ? tab : 'workstations', auditing = nextTab === 'audit';
+        var nextTab = tab === 'peripherals' || ((tab === 'audit' || tab === 'settings') && can('can_manage')) ? tab : 'workstations', auditing = nextTab === 'audit', settings = nextTab === 'settings';
+        if (state.settingsDirty && state.activeTab === 'settings' && !settings) {
+            if (!window.confirm('Discard your unsaved changes?')) return;
+            fillSettings();
+        }
         if (!state.selected) state.returnToAudit = false;
         if (state.activeTab !== nextTab) byId('recordFilter').value = 'active';
         state.activeTab = nextTab;
@@ -788,10 +789,14 @@ window.hostPage = (function () {
         byId('auditTab').setAttribute('aria-selected', auditing ? 'true' : 'false');
         byId('auditTab').classList.toggle('inv-hidden', !can('can_manage'));
         byId('dashboard').classList.toggle('auditing', auditing);
+        byId('settingsTab').classList.toggle('active', settings);
+        byId('settingsTab').setAttribute('aria-selected', settings ? 'true' : 'false');
+        byId('settingsTab').classList.toggle('inv-hidden', !can('can_manage'));
+        byId('dashboard').classList.toggle('inv-settings-open', settings);
+        byId('dashboardMoreMenu').classList.toggle('inv-hidden', settings);
         var peripherals = state.activeTab === 'peripherals';
-        byId('rescanButton').classList.toggle('inv-hidden', auditing || peripherals || !(can('can_sync') || can('can_manage')));
-        byId('settingsButton').classList.toggle('inv-hidden', !can('can_manage'));
-        byId('addWorkstationButton').classList.toggle('inv-hidden', auditing || peripherals || !can('can_manage') || !state.capabilities.canCreateManualWorkstation);
+        byId('rescanButton').classList.toggle('inv-hidden', auditing || settings || peripherals || !(can('can_sync') || can('can_manage')));
+        byId('addWorkstationButton').classList.toggle('inv-hidden', auditing || settings || peripherals || !can('can_manage') || !state.capabilities.canCreateManualWorkstation);
         byId('templateButton').classList.toggle('inv-hidden', !peripherals || !can('can_manage'));
         byId('importButton').classList.toggle('inv-hidden', !peripherals || !can('can_manage'));
         byId('addPeripheralButton').classList.toggle('inv-hidden', !peripherals || !can('can_manage'));
@@ -805,7 +810,8 @@ window.hostPage = (function () {
         byId('typeFilter').value = '';
         if (updateUrl) setTabUrl();
         syncHostTabs();
-        if (auditing) { loadAudit(0); return; }
+        if (auditing) loadAudit(0);
+        if (auditing || settings) return;
         renderSummary();
         renderRows();
     }
@@ -919,17 +925,17 @@ window.hostPage = (function () {
         } catch (error) { /* Outside MeshCentral (or cross-origin), the browser defaults apply. */ }
     }
 
-    // On the Inventory page, Workstations, Peripherals and Audit log go into MeshCentral's
+    // On the Inventory page, Workstations, Peripherals, Audit log and Settings go into MeshCentral's
     // sub-menu row; inside a device's Inventory tab there are no tabs.
     function hostInventory() {
         try { return boot.mode !== 'device' && window.parent.pluginHandler && window.parent.pluginHandler.inventory; } catch (error) { return null; }
     }
     function syncHostTabs() {
         var host = hostInventory();
-        var shown = Boolean(host && host.setInventorySubMenu && host.setInventorySubMenu([{ id: 'workstations', label: 'Workstations' }, { id: 'peripherals', label: 'Peripherals' }].concat(can('can_manage') ? [{ id: 'audit', label: 'Audit log' }] : []), state.activeTab));
+        var shown = Boolean(host && host.setInventorySubMenu && host.setInventorySubMenu([{ id: 'workstations', label: 'Workstations' }, { id: 'peripherals', label: 'Peripherals' }].concat(can('can_manage') ? [{ id: 'audit', label: 'Audit log' }, { id: 'settings', label: 'Settings' }] : []), state.activeTab));
         byId('inventoryTabs').classList.toggle('inv-hidden', shown || boot.mode === 'device');
         // With the tabs in MeshCentral's sub-menu, the row keeps a one-line description beside the buttons, as in ScriptTask.
-        byId('inventorySubtitle').textContent = state.activeTab === 'audit' ? 'All changes to Inventory, including deleted records.' : state.activeTab === 'peripherals' ? 'Peripherals assigned to people and workstations.' : 'Workstations from MeshCentral agents and manual records.';
+        byId('inventorySubtitle').textContent = state.activeTab === 'settings' ? 'Inactive devices, ignored accounts, audit log and backup.' : state.activeTab === 'audit' ? 'All changes to Inventory, including deleted records.' : state.activeTab === 'peripherals' ? 'Peripherals assigned to people and workstations.' : 'Workstations from MeshCentral agents and manual records.';
         byId('inventorySubtitle').classList.toggle('inv-hidden', !shown);
     }
     function syncHostDetail() {
@@ -1116,9 +1122,10 @@ window.hostPage = (function () {
     function filterCopies() { return Array.prototype.slice.call(byId('filtersForm').querySelectorAll('select')); }
 
     // Selecting is part of the Needs review list only.
-    function reviewSelecting() {
-        return state.activeTab === 'workstations' && can('can_manage') && (state.cardFilter === 'review' || byId('reviewFilter').value === 'review');
+    function reviewListed() {
+        return state.activeTab === 'workstations' && (state.cardFilter === 'review' || byId('reviewFilter').value === 'review');
     }
+    function reviewSelecting() { return can('can_manage') && reviewListed(); }
     // The reasons Mark as reviewed clears, or null when there are none.
     function clearableReasons(asset) {
         var items = reviewItems(asset).filter(function (item) { return item.clearable; });
@@ -1146,6 +1153,69 @@ window.hostPage = (function () {
         var count = checkedAssets().length;
         byId('markReviewedButton').disabled = !count;
         byId('reviewSelection').textContent = count ? count + ' selected' : 'Select workstations to mark as reviewed.';
+    }
+    function lastSeenText(time) {
+        if (!time) return 'Last seen unknown';
+        var days = Math.floor((Date.now() - new Date(time).getTime()) / 86400000);
+        return 'Last seen ' + new Date(time).toLocaleDateString() + (days < 1 ? '' : days === 1 ? ' (1 day ago)' : ' (' + days + ' days ago)');
+    }
+    // One line per open reason: what it is, a short detail and what can be done.
+    // actions: [label, function, style]
+    function reviewLines(asset) {
+        var lines = [], automatic = asset.automatic || {}, conflicts = asset.identityConflicts || [];
+        function review(label, action, reason, question) {
+            return [label, function () { if (!question || window.confirm(question)) reviewAction(action, reason, '', asset); }];
+        }
+        reviewItems(asset).forEach(function (item) {
+            var line = { label: item.label, detail: '', actions: item.clearable ? [review('Mark as reviewed', 'reviewed', item.id)] : [] };
+            if (item.id === 'new-user') {
+                asset.assignment.pending.forEach(function (user) {
+                    function act(label, action) { return [label, function () { assignmentAction(action, user, asset); }]; }
+                    lines.push({ label: item.label, detail: value(user.display, user.id) + ' · First seen ' + new Date(user.firstSeen).toLocaleDateString(), actions: [act('Make assignee', 'replace'), act('Mark shared', 'share'), act('Dismiss', 'dismiss')] });
+                });
+                return;
+            }
+            if (item.id === 'identity-mismatch') {
+                conflicts.filter(function (conflict) { return conflict.kind !== 'duplicate-match'; }).forEach(function (conflict) {
+                    lines.push({ label: item.label, detail: (conflict.kind === 'uuid-mismatch' ? 'UUID' : 'Serial number') + ': stored ' + value(conflict.expected, '—') + ', reported ' + value(conflict.observed, '—'), actions: [
+                        ['Accept reported', function () { if (window.confirm('Replace the stored hardware identity of ' + value(asset.name, 'this workstation') + ' with the reported value?')) identityAction('accept', conflict, asset); }],
+                        ['Keep stored', function () { identityAction('keep', conflict, asset); }]
+                    ] });
+                });
+                return;
+            }
+            var name = value(asset.name, 'this workstation');
+            if (item.id === 'stale-device' || item.id === 'node-missing') {
+                line.detail = lastSeenText(automatic.lastSeen);
+                line.actions = [review('Keep active', 'acknowledge', item.id), ['Snooze', function () { snoozeReview(asset, item.id); }], review('Archive', 'archive', item.id, 'Archive ' + name + '? You can restore it from Filters > Archived records.'), review('Retire', 'retire', item.id, 'Set ' + name + ' to Retired?')];
+                if (item.id === 'node-missing') line.actions.push(['Delete record', function () { deleteAsset(asset); }, 'danger']);
+            }
+            if (item.id === 'archived-returned') line.actions = [review('Restore', 'restore', item.id)];
+            if (item.id === 'duplicate-records-consolidated') line.actions = [review('Mark as reviewed', 'acknowledge', item.id)];
+            if (item.id === 'identity-missing') line.detail = hasHardwareDetails(asset) ? 'No valid serial number or UUID' : lastSeenText(automatic.lastSeen);
+            if (item.id === 'identity-duplicate-match') line.detail = 'More than one record matches this hardware';
+            if (item.id === 'duplicate-asset') line.detail = (asset.duplicateConflicts || []).map(function (conflict) { return (conflict.otherName ? conflict.otherName + ', same ' : 'Same ') + (conflict.matches || []).join(' and '); }).join('; ');
+            if (item.id === 'multiple-records') {
+                line.detail = (asset.linkedNodes || []).map(function (linked) { return value(linked.name, 'Unnamed device') + (linked.online ? ' (online)' : linked.lastSeen ? ' (' + new Date(linked.lastSeen).toLocaleDateString() + ')' : ''); }).join(', ');
+                if (asset.oldRecords) line.actions.push(['Delete older record' + (asset.oldRecords.remove.length > 1 ? 's' : ''), function () { deleteOldRecords(asset); }, 'danger']);
+            }
+            lines.push(line);
+        });
+        return lines;
+    }
+    function reviewLineRow(line) {
+        var row = node('div', 'inv-review-line'), text = node('span', 'inv-muted inv-review-detail', line.detail), actions = node('span', 'inv-user-actions');
+        row.appendChild(node('span', 'inv-review-badge', line.label));
+        text.title = line.detail;
+        row.appendChild(text);
+        if (can('can_manage')) line.actions.forEach(function (action) {
+            var button = node('button', 'inv-button small' + (action[2] ? ' ' + action[2] : ''), action[0]);
+            button.type = 'button';
+            button.addEventListener('click', function (event) { event.stopPropagation(); action[1](); });
+            actions.appendChild(button);
+        });
+        row.appendChild(actions);
+        return row;
     }
     function openReviewModal() {
         var assets = checkedAssets(), counts = {}, remaining = 0, body = byId('reviewModalBody');
@@ -1260,6 +1330,10 @@ window.hostPage = (function () {
             var reviewCell = document.createElement('td');
             reviewCell.className = reasons.length ? 'inv-review' : 'inv-muted';
             if (reasons.length === 0) reviewCell.textContent = 'Clear';
+            else if (reviewListed()) {
+                reviewCell.className = 'inv-review-cell';
+                reviewLines(asset).forEach(function (line) { reviewCell.appendChild(reviewLineRow(line)); });
+            }
             else {
                 var reviewLabel = reasons.length === 1 ? reasons[0] : reasons.length + ' issues';
                 var reviewBadge = node('span', 'inv-review-badge', reviewLabel);
@@ -1421,9 +1495,16 @@ window.hostPage = (function () {
         send('old-records-check', { assetId: asset.id, keep: plan.keep, nodeids: plan.remove });
     }
 
-    function reviewAction(action, reason, until) {
-        if (!state.selected) return;
-        send('review', { assetId: state.selected.id, reviewAction: action, reason: reason || '', until: until || '' });
+    // These work on the open workstation, or on the one given by the Needs review list.
+    function reviewAction(action, reason, until, asset) {
+        asset = asset || state.selected;
+        if (!asset) return;
+        send('review', { assetId: asset.id, reviewAction: action, reason: reason || '', until: until || '' });
+    }
+
+    function snoozeReview(asset, reason) {
+        var date = window.prompt('Snooze until date (YYYY-MM-DD):', new Date(Date.now() + 30 * 86400000).toISOString().substring(0, 10));
+        if (date) reviewAction('snooze', reason, date, asset);
     }
 
     function renderConditionReviews(asset) {
@@ -1453,8 +1534,7 @@ window.hostPage = (function () {
                 if (item.reason === 'stale-device' || item.reason === 'node-missing') {
                     addAction('Keep active', function () { reviewAction('acknowledge', item.reason); });
                     addAction('Snooze', function () {
-                        var date = window.prompt('Snooze until date (YYYY-MM-DD):');
-                        if (date) reviewAction('snooze', item.reason, date);
+                        snoozeReview(asset, item.reason);
                     });
                     addAction('Archive', function () { reviewAction('archive', item.reason); });
                     addAction('Retire', function () { reviewAction('retire', item.reason); });
@@ -1777,21 +1857,24 @@ window.hostPage = (function () {
         });
     }
 
-    function assignmentAction(action, user) {
-        if (!state.selected) return;
-        send('assignment', { assetId: state.selected.id, assignmentAction: action, user: user });
+    function assignmentAction(action, user, asset) {
+        asset = asset || state.selected;
+        if (!asset) return;
+        send('assignment', { assetId: asset.id, assignmentAction: action, user: user });
     }
 
-    function identityAction(action, conflict) {
-        if (!state.selected) return;
-        send('identity', { assetId: state.selected.id, identityAction: action, conflict: conflict });
+    function identityAction(action, conflict, asset) {
+        asset = asset || state.selected;
+        if (!asset) return;
+        send('identity', { assetId: asset.id, identityAction: action, conflict: conflict });
     }
 
-    function deleteAsset() {
-        if (!state.selected || !can('can_manage')) return;
-        var name = state.selected.name || 'this asset';
-        if (!window.confirm('Permanently delete the inventory record for "' + name + '"?\n\nThis removes its manual fields, assignments, and audit history. This cannot be undone.')) return;
-        send('delete', { assetId: state.selected.id, confirm: true });
+    function deleteAsset(asset) {
+        asset = asset || state.selected;
+        if (!asset || !can('can_manage')) return;
+        var name = asset.name || 'this asset';
+        if (!window.confirm('Permanently delete the inventory record for "' + name + '"?\n\nThis removes its details and assignment. Its history stays in the audit log. This cannot be undone.')) return;
+        send('delete', { assetId: asset.id, confirm: true });
     }
 
     var peripheralCsvFields = ['type', 'name', 'asset_tag', 'serial', 'manufacturer', 'model', 'assigned_user', 'linked_workstation', 'status', 'location', 'purchase_date', 'warranty_end', 'notes'];
@@ -1920,16 +2003,28 @@ window.hostPage = (function () {
         downloadCsv('peripheral-import-template.csv', [peripheralCsvFields]);
     }
 
-    function openSettingsModal() {
-        state.modalTrigger = byId('dashboardMoreMenu').querySelector('summary');
-        byId('settingsModal').classList.remove('inv-hidden');
-        byId('staleMode').focus();
+    function settingsForm() {
+        return {
+            mode: byId('staleMode').value,
+            days: Number(byId('staleDays').value),
+            auditDays: Number(byId('auditDays').value),
+            ignoredUsers: byId('ignoredUsers').value.split(/\r?\n/).map(function (name) { return name.trim(); }).filter(Boolean)
+        };
     }
-
-    function closeSettingsModal() {
-        byId('settingsModal').classList.add('inv-hidden');
-        if (state.modalTrigger && state.modalTrigger.focus) state.modalTrigger.focus();
-        state.modalTrigger = null;
+    function fillSettings() {
+        if (!state.settings) return;
+        byId('staleMode').value = state.settings.mode || 'meshcentral';
+        byId('staleDays').value = state.settings.days || 30;
+        byId('ignoredUsers').value = (state.settings.ignoredUsers || []).join('\n');
+        byId('auditDays').value = String(state.settings.auditDays);
+        state.settingsBaseline = JSON.stringify(settingsForm());
+        updateSettingsDirty();
+    }
+    function updateSettingsDirty() {
+        state.settingsDirty = JSON.stringify(settingsForm()) !== state.settingsBaseline;
+        byId('staleDays').disabled = byId('staleMode').value !== 'custom';
+        byId('saveSettings').disabled = !state.settingsDirty;
+        byId('settingsState').textContent = state.settingsDirty ? 'You have unsaved changes.' : '';
     }
 
     function resetWorkstationForm() {
@@ -2168,12 +2263,8 @@ window.hostPage = (function () {
             state.capabilities = result.capabilities || state.capabilities;
             byId('backupControls').classList.toggle('inv-hidden', !state.capabilities.canBackupRestore);
             state.settings = result.settings || state.settings;
-            if (state.settings) {
-                byId('staleMode').value = state.settings.mode || 'meshcentral';
-                byId('staleDays').value = state.settings.days || 30;
-                byId('ignoredUsers').value = (state.settings.ignoredUsers || []).join('\n');
-                byId('auditDays').value = String(state.settings.auditDays);
-            }
+            // A refresh does not overwrite settings that are being edited.
+            if (!state.settingsDirty) fillSettings();
             byId('settingsWarning').textContent = result.settingsWarning || '';
             setActiveTab(state.activeTab, false);
             if (boot.nodeid) {
@@ -2192,9 +2283,13 @@ window.hostPage = (function () {
             var asset = result.asset;
             var index = state.assets.findIndex(function (item) { return item.id === asset.id; });
             if (index >= 0) state.assets[index] = asset;
+            var scroll = byId('assetTable').scrollTop;
             renderSummary();
             renderRows();
-            renderDetail(asset);
+            byId('assetTable').scrollTop = scroll;
+            // Changes made in the Needs review list leave the list open.
+            if (pending.action === 'get' || state.selected) renderDetail(asset);
+            else if (!result.removed && !result.left) showToast(value(asset.name, 'Workstation') + ' updated.');
             if (result.left) showToast('MeshCentral did not delete ' + result.left + ' of the older records. Check your device rights in MeshCentral.', true);
             else if (result.removed) showToast(result.removed === 1 ? 'Older MeshCentral record deleted.' : result.removed + ' older MeshCentral records deleted.');
         } else if (result.kind === 'audit') {
@@ -2258,7 +2353,7 @@ window.hostPage = (function () {
         } else if (result.kind === 'settings') {
             state.settings = result.settings;
             byId('settingsWarning').textContent = result.settingsWarning || '';
-            closeSettingsModal();
+            fillSettings();
             showToast('Inventory settings saved.');
             send('list', {});
         } else if (result.kind === 'backup') {
@@ -2268,7 +2363,7 @@ window.hostPage = (function () {
             state.selected = null;
             byId('detail').classList.remove('open');
             byId('dashboard').classList.remove('hidden');
-            closeSettingsModal();
+            state.settingsDirty = false;
             showToast('Inventory backup restored: ' + result.restored + ' records restored, ' + result.removed + ' replaced records removed.');
             send('list', {});
         }
@@ -2304,6 +2399,7 @@ window.hostPage = (function () {
         byId('workstationsTab').addEventListener('click', function () { setActiveTab('workstations', true); });
         byId('peripheralsTab').addEventListener('click', function () { setActiveTab('peripherals', true); });
         byId('auditTab').addEventListener('click', function () { setActiveTab('audit', true); });
+        byId('settingsTab').addEventListener('click', function () { setActiveTab('settings', true); });
         renderAuditUsers([]);
         var auditTimer = null;
         byId('auditSearch').addEventListener('input', function () { clearTimeout(auditTimer); auditTimer = setTimeout(function () { loadAudit(0); }, 400); });
@@ -2318,7 +2414,7 @@ window.hostPage = (function () {
         byId('inventoryTabs').addEventListener('keydown', function (event) {
             if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
             event.preventDefault();
-            var tabs = ['workstations', 'peripherals'].concat(can('can_manage') ? ['audit'] : []);
+            var tabs = ['workstations', 'peripherals'].concat(can('can_manage') ? ['audit', 'settings'] : []);
             var next = tabs[(tabs.indexOf(state.activeTab) + (event.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length];
             setActiveTab(next, true);
             byId(next + 'Tab').focus();
@@ -2351,17 +2447,9 @@ window.hostPage = (function () {
         byId('deleteButton').addEventListener('click', function () { byId('detailMoreMenu').open = false; deleteAsset(); });
         byId('exportButton').addEventListener('click', function () { byId('dashboardMoreMenu').open = false; exportCsv(); });
         byId('rescanButton').addEventListener('click', function () { send('rescan', {}); });
-        byId('settingsButton').addEventListener('click', function () { byId('dashboardMoreMenu').open = false; openSettingsModal(); });
-        byId('closeSettingsModal').addEventListener('click', closeSettingsModal);
-        byId('cancelSettings').addEventListener('click', closeSettingsModal);
-        byId('saveSettings').addEventListener('click', function () {
-            send('settings-update', { settings: {
-                mode: byId('staleMode').value,
-                days: Number(byId('staleDays').value),
-                auditDays: Number(byId('auditDays').value),
-                ignoredUsers: byId('ignoredUsers').value.split(/\r?\n/).map(function (name) { return name.trim(); }).filter(Boolean)
-            } });
-        });
+        byId('settingsPage').addEventListener('input', updateSettingsDirty);
+        byId('settingsPage').addEventListener('change', updateSettingsDirty);
+        byId('saveSettings').addEventListener('click', function () { send('settings-update', { settings: settingsForm() }); });
         byId('downloadBackupButton').addEventListener('click', function () { send('backup-export', {}); });
         byId('restoreBackupButton').addEventListener('click', function () { byId('restoreBackupInput').click(); });
         byId('restoreBackupInput').addEventListener('change', selectInventoryBackup);
@@ -2400,7 +2488,6 @@ window.hostPage = (function () {
                     if (modal.id === 'workstationModal') closeWorkstationModal();
                     else if (modal.id === 'peripheralModal') closePeripheralModal();
                     else if (modal.id === 'importModal') closeImportModal();
-                    else if (modal.id === 'settingsModal') closeSettingsModal();
                     else if (modal.id === 'filtersModal') closeFiltersModal();
                     else if (modal.id === 'reviewModal') closeReviewModal();
                 } else {
@@ -2436,7 +2523,6 @@ window.hostPage = (function () {
         },
         refresh: function () { send('list', {}); },
         showDashboard: function () {
-            byId('settingsModal').classList.add('inv-hidden');
             if (state.selected) return requestCloseDetail();
             else {
                 setAssetUrl('');

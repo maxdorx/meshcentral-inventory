@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.4.17 - 2026-12-23
+
+- The **Needs review** list shows a short detail and the available actions for every reason, so you can resolve them without opening each workstation: assign or dismiss a new user, keep, snooze, archive or retire an inactive device, delete a record whose MeshCentral device is gone, and mark other reasons as reviewed.
+- Settings moved from the **More** menu to their own **Settings** tab, next to **Audit log**.
+
 ## 1.4.16 - 2026-12-23
 
 - Buttons on the workstation page stay on one line and are no longer covered by the scroll bar.

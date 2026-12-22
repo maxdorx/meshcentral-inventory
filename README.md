@@ -99,7 +99,7 @@ Permissions are configured from the Inventory entry under **My Server → Plugin
 
 ## Updates
 
-Use **Upgrade** from the Inventory plugin row when MeshCentral reports a newer version. Updating plugin files does not delete inventory records. Users with **Manage inventory** can download or restore Inventory data from **Inventory settings**.
+Use **Upgrade** from the Inventory plugin row when MeshCentral reports a newer version. Updating plugin files does not delete inventory records. Users with **Manage inventory** can download or restore Inventory data from the **Settings** tab.
 
 ## Development
 

@@ -1447,15 +1447,15 @@ test('dashboard search is limited to asset name and assigned user', () => {
     assert.match(view, /Search device or assigned user/);
 });
 
-test('dashboard actions share the inventory tab row, settings use a modal, and detail saves track dirty state', () => {
+test('dashboard actions share the inventory tab row, settings have their own tab, and detail saves track dirty state', () => {
     const view = fs.readFileSync(path.join(__dirname, '..', 'views', 'inventory.handlebars'), 'utf8');
     const tabbarStart = view.indexOf('<div class="inv-tabbar">');
-    const settingsStart = view.indexOf('<div class="inv-modal-backdrop inv-hidden" id="settingsModal">');
+    const settingsStart = view.indexOf('id="settingsPage"');
     const tabbar = view.substring(tabbarStart, settingsStart);
     assert.ok(tabbarStart >= 0);
     assert.ok(settingsStart > tabbarStart);
     assert.match(tabbar, /id="inventoryTabs"/);
-    for (const id of ['exportButton', 'rescanButton', 'settingsButton', 'addWorkstationButton', 'templateButton', 'importButton', 'addPeripheralButton']) {
+    for (const id of ['exportButton', 'rescanButton', 'settingsTab', 'addWorkstationButton', 'templateButton', 'importButton', 'addPeripheralButton']) {
         assert.match(tabbar, new RegExp(`id="${id}"`));
     }
     assert.doesNotMatch(view, /inv-dashboard-actions/);
@@ -1464,10 +1464,7 @@ test('dashboard actions share the inventory tab row, settings use a modal, and d
     assert.match(view, /JSON\.stringify\(detailFormValue\(\)\) !== state\.detailBaseline/);
     assert.match(view, /id="saveButton"[^>]*disabled/);
     assert.match(view, /id="revertButton"[^>]*disabled/);
-    assert.match(view, /id="settingsModal"/);
-    assert.match(view, /id="closeSettingsModal"/);
-    assert.match(view, /id="cancelSettings"/);
-    assert.match(view, /function openSettingsModal\(\)/);
+    assert.doesNotMatch(view, /settingsModal|settingsButton/);
     assert.match(view, /\.inv-modal-backdrop, \.inv-modal-backdrop\.modal \{[^}]*inset: 0;/s);
     assert.doesNotMatch(view, /id="backToInventoryButton"/);
     assert.match(view, /id="activityIndicator"/);
