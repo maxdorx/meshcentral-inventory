@@ -1333,7 +1333,7 @@ test('browser application script is valid JavaScript after boot data is rendered
     assert.match(template, /id="typeFilter"/);
     assert.match(template, /All peripheral types/);
     const blocks = [...template.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/gi)].map((match) => match[1]);
-    assert.equal(blocks.length, 2);
+    assert.equal(blocks.length, 3);
     const rendered = blocks.join('\n').replace('{{{boot}}}', JSON.stringify({
         nodeid: '', mode: 'dashboard', user: {}, permissions: ['can_view'], lifecycleStates: []
     }));

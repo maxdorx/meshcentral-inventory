@@ -2,6 +2,61 @@
 <html lang="en">
 <head>
     <meta charset="utf-8">
+<script>
+/* MeshCentral's styles, copied into this page. The page stays hidden until they
+   are in place, so it appears once and in the right colors. The main page keeps
+   the files in memory, so opening the next plugin does not download them again. */
+window.hostPage = (function () {
+    var root = document.documentElement, waiting = 0, copied = false, data = false, shown = false, styled = [], kept = {};
+    try { kept = window.parent.hostPageStyles = window.parent.hostPageStyles || {}; } catch (error) { /* Not inside MeshCentral. */ }
+    try { root.style.colorScheme = window.parent.getComputedStyle(window.frameElement).colorScheme; } catch (error) { /* Not inside MeshCentral. */ }
+    root.style.visibility = 'hidden';
+    function show() { if (shown) return; shown = true; root.style.visibility = ''; root.style.colorScheme = ''; }
+    function check() {
+        if (!copied || waiting > 0) return;
+        styled.splice(0).forEach(function (work) { work(); });
+        if (data) show(); else setTimeout(show, 500);
+    }
+    setTimeout(show, 2500); // Never stay hidden, even if a file does not load.
+    function load(style, href) {
+        style.href = href;
+        waiting++;
+        var counted = false, done = function () { if (!counted) { counted = true; waiting--; check(); } };
+        var known = typeof kept[href] === 'string' ? Promise.resolve(kept[href]) : fetch(href, { cache: 'force-cache', credentials: 'same-origin' }).then(function (reply) {
+            if (!reply.ok) throw new Error(String(reply.status));
+            return reply.text();
+        });
+        known.then(function (css) {
+            kept[href] = css;
+            if (style.href !== href) return done();
+            // Web fonts load on their own, so a slow font server does not hold up the page.
+            var fonts = '';
+            css = css.replace(/@import\s+url\([^)]*\)[^;]*;/g, function (rule) { fonts += rule; return ''; });
+            css = css.replace(/url\(\s*(['"]?)(?![a-z][a-z0-9+.-]*:|#|\/)([^'")]+)\1\s*\)/gi, function (all, quote, path) { return 'url("' + new URL(path, href).href + '")'; });
+            style.fonts.textContent = fonts;
+            style.textContent = css; // Applies at once: nothing is left to load.
+            done();
+        }).catch(function () {
+            style.addEventListener('load', done, { once: true });
+            style.textContent = '@import url("' + href + '");';
+        });
+    }
+    return {
+        load: load,
+        copy: function (link, before) {
+            var style = document.createElement('style');
+            style.fonts = document.createElement('style');
+            if (link.id) style.setAttribute('data-host-id', link.id);
+            before.parentNode.insertBefore(style.fonts, before);
+            before.parentNode.insertBefore(style, before);
+            load(style, link.href);
+            return style;
+        },
+        copied: function (work) { copied = true; if (work) styled.push(work); check(); },
+        ready: function () { data = true; check(); }
+    };
+})();
+</script>
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Inventory</title>
     <style id="inventoryLayout">
@@ -560,7 +615,7 @@
                 action = pendingId && state.pendingRequests[pendingId] ? state.pendingRequests[pendingId].action : '';
             }
             byId('activityMessage').textContent = loadingMessage(action);
-        }
+        } else if (requestCounter > 0) setTimeout(function () { if (!Object.keys(state.pendingRequests).length) hostPage.ready(); }, 0);
     }
 
     function send(action, payload, connectionAttempt, responseAttempt) {
@@ -755,9 +810,9 @@
                 var layout = byId('inventoryLayout');
                 Array.prototype.forEach.call(parentDocument.querySelectorAll('head link[rel~="stylesheet"], head style'), function (node) {
                     if (node.id === 'InventoryHostStyle' || node.id === 'EndpointSecurityHostStyle' || node.id === 'ScriptTaskHostStyle') return;
-                    var copy;
-                    if (node.tagName === 'LINK') { copy = document.createElement('link'); copy.rel = 'stylesheet'; copy.href = node.href; if (node.id) copy.setAttribute('data-host-id', node.id); }
-                    else { copy = document.createElement('style'); copy.textContent = node.textContent; }
+                    if (node.tagName === 'LINK') { hostPage.copy(node, layout); return; }
+                    var copy = document.createElement('style');
+                    copy.textContent = node.textContent;
                     document.head.insertBefore(copy, layout);
                 });
                 Array.prototype.forEach.call(document.querySelectorAll('body *'), applyNative);
@@ -773,8 +828,8 @@
                     });
                 }).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
             }
-            var theme = parentDocument.getElementById('theme-stylesheet'), mine = document.querySelector('link[data-host-id="theme-stylesheet"]');
-            if (theme && mine && mine.href !== theme.href) mine.href = theme.href;
+            var theme = parentDocument.getElementById('theme-stylesheet'), mine = document.querySelector('[data-host-id="theme-stylesheet"]');
+            if (theme && mine && mine.href !== theme.href) hostPage.load(mine, theme.href);
             var mode = parentDocument.documentElement.getAttribute('data-bs-theme');
             if (mode) root.setAttribute('data-bs-theme', mode); else root.removeAttribute('data-bs-theme');
             document.body.classList.toggle('night', Boolean(parentDocument.body && parentDocument.body.classList.contains('night')));
@@ -1864,6 +1919,7 @@
 
     function initialize() {
         adoptHost();
+        hostPage.copied(adoptHost);
         state.requestedAssetId = readRequestedAsset();
         state.activeTab = readRequestedTab();
         try {
@@ -1873,7 +1929,7 @@
             var theme = parentDocument.getElementById('theme-stylesheet');
             if (theme) { new MutationObserver(adoptHost).observe(theme, { attributes: true, attributeFilter: ['href'] }); theme.addEventListener('load', adoptHost); }
             // Fonts and colours are read after the new theme has loaded.
-            var ownTheme = document.querySelector('link[data-host-id="theme-stylesheet"]');
+            var ownTheme = document.querySelector('[data-host-id="theme-stylesheet"]');
             if (ownTheme) ownTheme.addEventListener('load', adoptHost);
             new MutationObserver(syncHostDetail).observe(byId('detail'), { attributes: true, attributeFilter: ['class'] });
         } catch (error) { }
