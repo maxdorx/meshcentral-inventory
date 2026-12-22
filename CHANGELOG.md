@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.4.11 - 2026-12-22
+
+- The menu order no longer depends on which plugin loads first: My Devices, Security, Inventory, ScriptTask.
+
 ## 1.4.10 - 2026-12-22
 
 - **Manage inventory** now gives full access to Inventory. Settings, backup and restore, restoring archived records and synchronization no longer need a full administrator.

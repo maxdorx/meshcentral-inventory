@@ -13,7 +13,7 @@ test('manifest has the fields required by the MeshCentral plugin loader', () => 
     }
     assert.equal(config.shortName, 'inventory');
     assert.equal(config.name, 'Inventory');
-    assert.equal(config.version, '1.4.10');
+    assert.equal(config.version, '1.4.11');
     assert.equal(config.hasAdminPanel, true);
     assert.equal(config.repository.type, 'git');
     assert.equal(typeof config.repository.url, 'string');

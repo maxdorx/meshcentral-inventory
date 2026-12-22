@@ -1874,8 +1874,9 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
                 cell.textContent = 'Inventory';
                 cell.onmouseup = function () { return pluginHandler.inventory.openInventory(); };
                 cell.onkeypress = function (event) { if (event.key === 'Enter') pluginHandler.inventory.openInventory(); };
-                var devicesCell = document.getElementById('MainMenuMyDevices');
-                row.insertBefore(cell, devicesCell && devicesCell.parentNode === row ? devicesCell.nextSibling : row.querySelector('.topbar_td_end'));
+                // Menu order: My Devices, Security, Inventory, ScriptTask.
+                var anchor = document.getElementById('MainMenuEndpointSecurity') || document.getElementById('MainMenuMyDevices');
+                row.insertBefore(cell, anchor && anchor.parentNode === row ? anchor.nextSibling : row.querySelector('.topbar_td_end'));
             }
         }
 
@@ -1891,7 +1892,8 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
                 item.removeAttribute('onkeypress');
                 item.innerHTML = '<i class="fa-solid fa-boxes-stacked me-2"></i>';
                 item.onclick = function (event) { if (event) event.preventDefault(); return pluginHandler.inventory.openInventory(); };
-                devicesItem.parentNode.insertBefore(item, devicesItem.nextSibling);
+                var leftAnchor = document.getElementById('LeftMenuEndpointSecurity') || devicesItem;
+                leftAnchor.parentNode.insertBefore(item, leftAnchor.nextSibling);
             }
         }
         pluginHandler.inventory.trackPluginFrame();
