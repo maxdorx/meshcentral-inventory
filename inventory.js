@@ -1137,6 +1137,7 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
             const open = (reason) => !(asset.reviewed || []).some((item) => item.reason === reason);
             const identityMissing = asset.source !== 'manual' && isWorkstation(asset) && !hasIdentity(asset);
             const identityConflict = (asset.identityConflicts || []).some((item) => item.kind !== 'duplicate-match' || open('identity-duplicate-match'));
+            if (asset.status === 'Retired') continue; // Retired devices do not need a review.
             if ((asset.assignment.pending || []).length > 0 || identityConflict || ((asset.duplicateConflicts || []).length > 0 && open('duplicate-asset')) || (Number(asset.linkedNodeCount) > 1 && open('multiple-records')) || (identityMissing && open('identity-missing')) || (asset.reviews || []).some((item) => !item.snoozedUntil || Date.parse(`${item.snoozedUntil}T23:59:59Z`) < Date.now())) result.review++;
         }
         return result;

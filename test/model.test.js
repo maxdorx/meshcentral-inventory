@@ -526,3 +526,16 @@ test('placeholder words are not a serial number or UUID, also when stored as UUI
     for (const uuid of ['4839f0e0-f7c2-11e9-8102-7c8ae10e24cf', '00000000-0000-4000-8000-000000000001']) assert.equal(model.normalizeUuid(uuid), uuid);
     assert.equal(model.normalizeSerial('INVALID1'), 'INVALID1');
 });
+
+test('retired workstations get no warnings until their status changes', () => {
+    const asset = model.createAsset('inventoryasset//retired', '', sampleSnapshot({ online: false, reportedUsers: [] }), 1000), policy = model.stalePolicy({ mode: 'custom', days: 3 }, null);
+    Object.assign(asset, { status: 'Retired', reviews: [{ reason: 'stale-device', createdAt: 1 }], automatic: { online: false, nodeExists: true, lastSeen: 1000 } });
+    model.evaluateReviews(asset, policy, 86400000 * 9);
+    assert.deepEqual(asset.reviews, []);
+    asset.automatic.nodeExists = false;
+    model.evaluateReviews(asset, policy, 86400000 * 9);
+    assert.deepEqual(asset.reviews, []);
+    asset.status = 'Available';
+    model.evaluateReviews(asset, policy, 86400000 * 9);
+    assert.deepEqual(asset.reviews.map((item) => item.reason), ['node-missing']);
+});

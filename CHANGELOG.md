@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.4.19 - 2026-12-23
+
+- Workstations with the status **Retired** no longer appear in **Needs review**. Their warnings return if you change the status.
+
 ## 1.4.18 - 2026-12-23
 
 - **Export CSV** is now a button. The **More** menu only appears on the Peripherals tab, where it contains the CSV import and template.

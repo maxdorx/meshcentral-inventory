@@ -961,6 +961,7 @@ window.hostPage = (function () {
     // others need a decision on the workstation itself.
     function reviewItems(asset) {
         var items = [];
+        if (asset.status === 'Retired') return items; // Warnings return when the status changes.
         function add(id, label, clearable) {
             if (!reviewedEntry(asset, id)) items.push({ id: id, label: label, clearable: clearable === true });
         }
@@ -1386,6 +1387,11 @@ window.hostPage = (function () {
             summary.appendChild(unassign);
         }
 
+        if (asset.status === 'Retired') {
+            if (!isPeripheral(asset)) review.appendChild(node('div', 'inv-muted', 'Review warnings are off while this workstation is Retired.'));
+            renderConditionReviews(asset);
+            return;
+        }
         var pending = assignment.pending || [];
         if (pending.length > 0) review.appendChild(node('h3', 'inv-review', 'New signed-in users require review'));
         pending.forEach(function (user) {
@@ -1518,7 +1524,8 @@ window.hostPage = (function () {
     function renderConditionReviews(asset) {
         var container = byId('conditionReview');
         clear(container);
-        (asset.reviews || []).forEach(function (item) {
+        var reviews = asset.status === 'Retired' ? [] : (asset.reviews || []);
+        reviews.forEach(function (item) {
             var line = node('div', 'inv-user');
             var messages = {
                 'stale-device': 'Agent has been offline beyond the stale threshold.',
@@ -1552,7 +1559,7 @@ window.hostPage = (function () {
             }
             container.appendChild(line);
         });
-        if (asset.recordState === 'Archived' && can('can_manage') && !(asset.reviews || []).some(function (item) { return item.reason === 'archived-returned'; })) {
+        if (asset.recordState === 'Archived' && can('can_manage') && !reviews.some(function (item) { return item.reason === 'archived-returned'; })) {
             var restore = node('button', 'inv-button small', 'Restore archived record');
             restore.type = 'button';
             restore.addEventListener('click', function () { reviewAction('restore', ''); });
