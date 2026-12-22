@@ -659,8 +659,8 @@
         byId('workstationsTab').setAttribute('aria-selected', state.activeTab === 'workstations' ? 'true' : 'false');
         byId('peripheralsTab').setAttribute('aria-selected', state.activeTab === 'peripherals' ? 'true' : 'false');
         var peripherals = state.activeTab === 'peripherals';
-        byId('rescanButton').classList.toggle('inv-hidden', peripherals || !can('can_sync'));
-        byId('settingsButton').classList.toggle('inv-hidden', !state.capabilities.isFullAdmin || !can('can_manage'));
+        byId('rescanButton').classList.toggle('inv-hidden', peripherals || !(can('can_sync') || can('can_manage')));
+        byId('settingsButton').classList.toggle('inv-hidden', !can('can_manage'));
         byId('addWorkstationButton').classList.toggle('inv-hidden', peripherals || !can('can_manage') || !state.capabilities.canCreateManualWorkstation);
         byId('templateButton').classList.toggle('inv-hidden', !peripherals || !can('can_manage'));
         byId('importButton').classList.toggle('inv-hidden', !peripherals || !can('can_manage'));
@@ -1196,12 +1196,12 @@
                     addAction('Archive', function () { reviewAction('archive', item.reason); });
                     addAction('Retire', function () { reviewAction('retire', item.reason); });
                 }
-                if (item.reason === 'archived-returned' && state.capabilities.isFullAdmin) addAction('Restore', function () { reviewAction('restore', item.reason); });
+                if (item.reason === 'archived-returned' && can('can_manage')) addAction('Restore', function () { reviewAction('restore', item.reason); });
                 line.appendChild(actions);
             }
             container.appendChild(line);
         });
-        if (asset.recordState === 'Archived' && can('can_manage') && state.capabilities.isFullAdmin && !(asset.reviews || []).some(function (item) { return item.reason === 'archived-returned'; })) {
+        if (asset.recordState === 'Archived' && can('can_manage') && !(asset.reviews || []).some(function (item) { return item.reason === 'archived-returned'; })) {
             var restore = node('button', 'inv-button small', 'Restore archived record');
             restore.type = 'button';
             restore.addEventListener('click', function () { reviewAction('restore', ''); });

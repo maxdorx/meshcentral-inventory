@@ -495,7 +495,7 @@ test('inventory list is read-only and only returns assets in the users accessibl
         },
         {
             _id: 'inventoryasset//manual-workstation', type: 'inventoryasset', domain: '',
-            assetKind: 'workstation', source: 'manual', name: 'ADMIN-ONLY-MANUAL',
+            assetKind: 'workstation', source: 'manual', name: 'SHARED-MANUAL',
             identity: {}, automatic: {}, manual: {}, assignment: { assignees: [], pending: [] }
         },
         {
@@ -522,7 +522,7 @@ test('inventory list is read-only and only returns assets in the users accessibl
     let inventoryReads = 0;
     let writes = 0;
     const database = {
-        Get() {},
+        Get(id, callback) { callback(null, []); },
         GetAllTypeNoTypeField(type, domain, callback) {
             if (type === 'inventoryasset') inventoryReads++;
             callback(null, type === 'inventoryasset' ? assets : []);
@@ -550,9 +550,9 @@ test('inventory list is read-only and only returns assets in the users accessibl
     });
 
     assert.equal(response.ok, true);
-    assert.deepEqual(response.result.assets.map((asset) => asset.name), ['DOMAIN-HEADSET', 'VISIBLE-MOUSE', 'VISIBLE-PC']);
+    assert.deepEqual(response.result.assets.map((asset) => asset.name), ['DOMAIN-HEADSET', 'SHARED-MANUAL', 'VISIBLE-MOUSE', 'VISIBLE-PC']);
     assert.equal(response.result.capabilities.canCreateManualWorkstation, true);
-    assert.equal(response.result.capabilities.isFullAdmin, false);
+    assert.equal(response.result.capabilities.canBackupRestore, true);
     assert.equal(inventoryReads, 1);
     assert.equal(writes, 0);
 });
@@ -659,7 +659,7 @@ test('adding a workstation needs the Manage inventory permission, not a full adm
     session.user.siteadmin = 0xFFFFFFFF;
     assert.equal((await create('ADMIN-001')).ok, true);
     session.user.siteadmin = 0;
-    assert.equal((await list()).result.assets.length, 1, 'a record added by a full administrator stays private');
+    assert.deepEqual((await list()).result.assets.map((asset) => asset.name), ['New workstation', 'New workstation'], 'records added by a full administrator are shared, other device groups are not');
 });
 
 test('full synchronization loads the inventory collection once for all nodes', async () => {
@@ -900,7 +900,7 @@ test('unchanged asset updates do not write or append audit history', async () =>
     for (const asset of records.values()) assert.deepEqual(asset.history, []);
 });
 
-test('device-group removal policy drives stale review and settings remain admin-only', async () => {
+test('device-group removal policy drives stale review and settings need Manage inventory', async () => {
     const now = Date.now();
     const node = { _id: 'node//policy', type: 'node', domain: '', meshid: 'mesh//policy', name: 'POLICY-PC', agent: { id: 4 } };
     const asset = {
@@ -960,10 +960,10 @@ test('device-group removal policy drives stale review and settings remain admin-
     response = await invoke('settings-update', { settings: { mode: 'custom', days: 13, ignoredUsers: ['bad,*'] } });
     assert.equal(response.ok, false);
     assert.deepEqual(records.get('inventorysettings/').ignoredUsers, ['serviceaccount']);
-    session.user = { _id: 'user//scoped', domain: '', siteadmin: 0 };
+    session.user = { _id: 'user//manager', domain: '', siteadmin: 0 };
     response = await invoke('settings-update', { settings: { mode: 'disabled', days: 30 } });
-    assert.equal(response.ok, false);
-    assert.match(response.error, /full administrator/);
+    assert.equal(response.ok, true, 'Manage inventory is enough');
+    assert.equal(records.get('inventorysettings/').mode, 'disabled');
 });
 
 test('full synchronization consolidates pre-linked automatic records with the same hardware identity', async () => {
@@ -1490,26 +1490,46 @@ test('failed Inventory restore rolls back overwritten and newly added records', 
     assert.equal(records.get('node//device-1').name, 'Node');
 });
 
-test('Inventory backup and restore controls are limited to full administrators', async () => {
+test('every Inventory action needs only the matching permission, never a full administrator', async () => {
+    let granted = [];
     const database = {
-        GetAll(callback) { callback(null, []); }, Get() {}, Set() {}, Remove() {},
+        GetAll(callback) { callback(null, []); }, Get(id, callback) { callback(null, []); }, Set(document, callback) { callback(null); }, Remove(id, callback) { callback(null); },
         GetAllTypeNoTypeField(type, domain, callback) { callback(null, []); }
     };
     const pluginHandler = {
         parent: { db: database, webserver: {}, config: { domains: { '': {} } } },
-        registerPermissions() {}, getAccessPermissions() { return Promise.resolve(() => true); }
+        registerPermissions() {}, getAccessPermissions() { return Promise.resolve((name) => name === '_ALL_' ? granted : granted.includes(name)); }
     };
     const plugin = require('../inventory').inventory(pluginHandler);
     const session = {
         domain: { id: '' }, user: { _id: 'user//manager', domain: '', siteadmin: 0 },
         ws: { send(message) { session.response(JSON.parse(message)); } }
     };
-    const response = await new Promise((resolve) => {
+    const invoke = (pluginaction, extra) => new Promise((resolve) => {
         session.response = resolve;
-        plugin.serveraction({ requestId: 'backup-denied', pluginaction: 'backup-export' }, session);
+        plugin.serveraction(Object.assign({ requestId: pluginaction, pluginaction }, extra || {}), session);
     });
-    assert.equal(response.ok, false);
-    assert.match(response.error, /full administrator/);
+    const actions = [['backup-export'], ['settings-update', { settings: { mode: 'disabled', days: 30 } }], ['rescan'], ['workstation-create', { workstation: { name: 'PC' } }]];
+
+    granted = ['can_view'];
+    for (const [name, extra] of actions.concat([['backup-restore', { confirm: 'RESTORE INVENTORY' }]])) {
+        const response = await invoke(name, extra);
+        assert.equal(response.ok, false, name);
+        assert.match(response.error, /Permission denied/, name);
+    }
+    assert.equal((await invoke('list')).result.settings, null);
+
+    granted = ['can_view', 'can_manage'];
+    for (const [name, extra] of actions) {
+        const response = await invoke(name, extra);
+        assert.equal(response.ok, true, name + ': ' + response.error);
+    }
+    assert.ok((await invoke('list')).result.settings);
+    assert.doesNotMatch((await invoke('backup-restore', { confirm: 'RESTORE INVENTORY', backup: {} })).error, /administrator|Permission/);
+
+    granted = ['can_view', 'can_sync'];
+    assert.equal((await invoke('rescan')).ok, true);
+    assert.equal((await invoke('backup-export')).ok, false);
 });
 
 test('custom navigation clears all modern and classic selected-state classes', () => {

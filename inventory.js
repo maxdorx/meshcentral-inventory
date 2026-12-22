@@ -28,7 +28,7 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
             },
             can_manage: {
                 title: 'Manage inventory',
-                desc: 'Add workstations and peripherals, and change lifecycle, manual fields, assignments, and review decisions.',
+                desc: 'Full access to Inventory: add and change records, synchronize, change settings, back up and restore.',
                 default: 'denied'
             },
             can_sync: {
@@ -945,8 +945,10 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
         if (!asset || !user || asset.domain !== user.domain) return false;
         if (isFullAdmin(user)) return true;
         if (asset.scope && asset.scope.kind === 'domain') return true;
+        // A manually added workstation has no device group to limit it.
+        if (isManualWorkstation(asset) && !assetScopeMeshId(asset)) return true;
         const meshid = assetScopeMeshId(asset);
-        // Legacy manual assets without an explicit domain or device-group scope
+        // Legacy peripherals without an explicit domain or device-group scope
         // remain visible only to full administrators until a trusted scan can
         // migrate eligible peripheral records.
         const allowed = accessibleMeshIds || new Set(userMeshIds(user));
@@ -1300,15 +1302,14 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
             const assets = storedAssets.filter((asset) => visibleToUser(asset, session.user, accessibleMeshIds));
             assets.sort((a, b) => (a.name || '').localeCompare(b.name || ''));
             const output = assets.map((asset) => publicAsset(asset, false, session.user, liveContext));
-            const settings = isFullAdmin(session.user) ? await domainSettings(domain) : null;
+            const settings = check('can_manage') ? await domainSettings(domain) : null;
             return {
                 kind: 'list', assets: output, summary: summary(output), permissions: check('_ALL_'),
                 settings, settingsWarning: settingsWarning(domain, settings),
                 peripheralTypes: model.PERIPHERAL_TYPES,
                 capabilities: {
                     canCreateManualWorkstation: check('can_manage'),
-                    isFullAdmin: isFullAdmin(session.user),
-                    canBackupRestore: isFullAdmin(session.user) && check('can_manage')
+                    canBackupRestore: check('can_manage')
                 }
             };
         }
@@ -1321,7 +1322,6 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
         }
 
         if (action === 'settings-update') {
-            if (!isFullAdmin(session.user)) throw new Error('Only a full administrator can change inventory settings.');
             const check = await permissions(session.user, {});
             if (!check('can_manage')) throw new Error('Permission denied.');
             const supplied = command.settings && typeof command.settings === 'object' ? command.settings : {};
@@ -1340,7 +1340,6 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
         }
 
         if (action === 'backup-export') {
-            if (!isFullAdmin(session.user)) throw new Error('Only a full administrator can back up Inventory.');
             const check = await permissions(session.user, {});
             if (!check('can_manage')) throw new Error('Permission denied.');
             return withInventoryMaintenance(async () => {
@@ -1350,7 +1349,6 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
         }
 
         if (action === 'backup-restore') {
-            if (!isFullAdmin(session.user)) throw new Error('Only a full administrator can restore Inventory.');
             const check = await permissions(session.user, {});
             if (!check('can_manage')) throw new Error('Permission denied.');
             if (command.confirm !== 'RESTORE INVENTORY') throw new Error('Inventory restore confirmation is required.');
@@ -1370,9 +1368,6 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
                 if (prepared.errors.length > 0) throw new Error(prepared.errors.join(' '));
                 const seed = `manual-workstation\n${Date.now()}\n${crypto.randomBytes(16).toString('hex')}`;
                 const asset = model.createManualWorkstation(assetId(domain, seed), domain, prepared.value, session.user._id, Date.now());
-                // A record without a device group is visible only to full administrators,
-                // so one added by anyone else is shared like an unlinked peripheral.
-                if (!isFullAdmin(session.user)) asset.scope = { kind: 'domain' };
                 await dbSetAsset(asset);
                 return { kind: 'workstation-created', asset: publicAsset(asset, true, session.user) };
             });
@@ -1532,7 +1527,6 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
                 const asset = await requireAsset(command, session, 'can_manage');
                 if (isPeripheral(asset)) throw new Error('Review action requires a workstation.');
                 const reviewAction = model.text(command.reviewAction, 32);
-                if (reviewAction === 'restore' && !isFullAdmin(session.user)) throw new Error('Only a full administrator can restore an archived record.');
                 model.reviewAction(asset, reviewAction, model.text(command.reason, 64), command.until, session.user._id, Date.now());
                 await dbSetAsset(asset);
                 return { kind: 'asset', asset: publicAsset(asset, true, session.user) };
@@ -1578,7 +1572,7 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
 
         if (action === 'rescan') {
             const check = await permissions(session.user, {});
-            if (!check('can_sync')) throw new Error('Permission denied.');
+            if (!check('can_sync') && !check('can_manage')) throw new Error('Permission denied.');
             await scanDomain(domain, true);
             return { kind: 'rescan', completedAt: Date.now() };
         }

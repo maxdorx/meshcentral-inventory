@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.4.10 - 2026-12-22
+
+- **Manage inventory** now gives full access to Inventory. Settings, backup and restore, restoring archived records and synchronization no longer need a full administrator.
+- Workstations added by hand are visible to everyone who can view Inventory, including those a full administrator added.
+
 ## 1.4.9 - 2026-12-22
 
 - Users with the **Manage inventory** permission can add workstations. This no longer needs a full administrator. Inventory settings, backups and restoring archived records still do. Workstations they add are visible to everyone who can view Inventory; those added by a full administrator stay visible only to full administrators.
