@@ -1370,7 +1370,8 @@ window.hostPage = (function () {
                     recordsLine.lastChild.insertBefore(removeOld, recordsLine.lastChild.firstChild);
                 } else {
                     var online = (asset.linkedNodes || []).filter(function (linked) { return linked.online; }).length;
-                    review.appendChild(node('div', 'inv-muted', online > 1 ? 'Records that are online cannot be deleted here.'
+                    review.appendChild(node('div', 'inv-muted', online > 1 ? 'More than one of these devices is online, so they may be different computers.'
+                        : !hasIdentity(asset) ? 'These devices report no real serial number or UUID, so Inventory cannot confirm that they are the same computer.'
                         : (asset.linkedNodes || []).some(function (linked) { return linked.online || linked.lastSeen; }) ? 'To delete the older record, you need the "Uninstall Agent / Delete Device" right for it in MeshCentral.'
                         : 'MeshCentral does not know when these records were last online, so Inventory cannot tell which one is older.'));
                 }
@@ -1489,6 +1490,7 @@ window.hostPage = (function () {
         'assignment.shared': 'Marked as shared',
         'identity.accepted': 'Hardware identity accepted',
         'identity.kept': 'Hardware identity kept',
+        'identity.separated': 'Devices separated',
         'identity.merge-repaired': 'Duplicate records repaired',
         'lifecycle.changed': 'Status changed',
         'node.linked': 'MeshCentral node linked',

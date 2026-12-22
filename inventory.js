@@ -857,6 +857,24 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
             return asset;
     }
 
+    // Repairs records that combined several computers with the same placeholder
+    // serial number or UUID.
+    async function separateUnidentifiedDevices(assets, nodes, lastConnectByNode, settings, now) {
+        const nodeById = new Map(nodes.filter((node) => node && node._id && node.deleted !== true).map((node) => [node._id, node]));
+        for (const asset of assets) {
+            if (isPeripheral(asset) || isManualWorkstation(asset) || hasIdentity(asset)) continue;
+            const linked = Array.from(new Set([asset.nodeid].concat(asset.nodeids || []))).map((id) => nodeById.get(id)).filter(Boolean);
+            if (linked.length < 2) continue;
+            // The record stays with the device its assigned user is signed in to,
+            // otherwise with the device that was connected last.
+            const assigned = new Set((asset.assignment && asset.assignment.assignees || []).map((user) => user.id));
+            const score = (node) => (model.reportedUsers(node, settings.ignoredUsers).some((user) => assigned.has(user.id)) ? 4 : 0) + (isOnline(node._id) ? 2 : 0) + (node._id === asset.nodeid ? 1 : 0);
+            linked.sort((left, right) => score(right) - score(left) || (Number(lastConnectByNode.get(right._id)) || 0) - (Number(lastConnectByNode.get(left._id)) || 0));
+            model.separateDevices(asset, linked[0]._id, linked.slice(1).map((node) => node.name || node.rname || node._id), now);
+            await dbSetAsset(asset);
+        }
+    }
+
     async function scanDomain(domain, force) {
         if (inventoryMaintenanceActive) return null;
         await recoverUntypedInventoryAssets();
@@ -875,7 +893,6 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
                 domainSettings(domain)
             ]);
             await recoverManualAssets(domain, assets, backups, now);
-            const state = createSyncState(assets);
             const sysinfoByNode = new Map();
             for (const sysinfo of sysinfos) {
                 if (typeof sysinfo._id === 'string' && sysinfo._id.startsWith('sinode/')) {
@@ -889,6 +906,8 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
                 }
             }
 
+            await separateUnidentifiedDevices(assets, nodes, lastConnectByNode, settings, now);
+            const state = createSyncState(assets);
             const orderedNodes = nodes.filter((node) => node && node.deleted !== true && node._id).sort((left, right) => {
                 const leftOnline = isOnline(left._id) ? 1 : 0;
                 const rightOnline = isOnline(right._id) ? 1 : 0;
@@ -1049,7 +1068,7 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
         const automatic = Object.assign({}, asset.automatic || {});
         const allNodeIds = Array.from(new Set([asset.nodeid].concat(asset.nodeids || []).filter(Boolean)));
         const linkedNodes = linkedNodesFor(asset, user, liveContext);
-        const old = liveContext ? model.oldRecords(linkedNodes) : null;
+        const old = liveContext && hasIdentity(asset) ? model.oldRecords(linkedNodes) : null;
         if (isWorkstation(asset) && !isManualWorkstation(asset)) {
             const nodeExists = liveContext && liveContext.nodeById ? linkedNodes.length > 0 : automatic.nodeExists !== false;
             const online = liveContext && liveContext.nodeById ? linkedNodes.some((node) => node.online) : allNodeIds.some(isOnline);
@@ -1646,9 +1665,14 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
         // check. Inventory first confirms the plan, then records the result.
         if (action === 'old-records-check') {
             const asset = await requireAsset(command, session, 'can_manage');
-            const old = model.oldRecords(linkedNodesFor(asset, session.user, await liveContextForUser(domain, session.user)));
+            const old = hasIdentity(asset) && model.oldRecords(linkedNodesFor(asset, session.user, await liveContextForUser(domain, session.user)));
             const requested = Array.isArray(command.nodeids) ? command.nodeids : [];
             if (!old || old.keep.id !== command.keep || old.remove.length !== requested.length || !old.remove.every((node) => requested.includes(node.id))) throw new Error('The MeshCentral records changed. Open the workstation again and check them.');
+            // Each device must itself report the serial number or UUID of this record.
+            for (const node of old.remove) {
+                const sysinfo = await dbGet(`si${node.id}`), snapshot = model.snapshotFrom({}, sysinfo, '', false, null, []);
+                if (!model.sameIdentity(asset, snapshot)) throw new Error(`${node.name || 'This device'} does not report the same serial number or UUID as this workstation, so it cannot be deleted here.`);
+            }
             for (const [key, entry] of pendingRemovals) if (Date.now() - entry.at > 60000) pendingRemovals.delete(key);
             pendingRemovals.set(`${session.user._id}|${asset._id}`, { at: Date.now(), nodes: old.remove });
             return { kind: 'old-records-confirmed', assetId: asset._id, nodeids: old.remove.map((node) => node.id) };

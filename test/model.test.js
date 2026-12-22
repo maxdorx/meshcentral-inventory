@@ -363,6 +363,7 @@ test('only offline MeshCentral records older than the current one can be deleted
     assert.equal(ids([node('a', false, null), node('b', false, null)]), null);
     assert.equal(ids([node('a', true, 5), node('b', false, 1, false)]), null);
     assert.equal(ids([node('a', true, 5)]), null);
+    assert.equal(ids([node('a', true, 5), node('b', true, 9), node('c', false, 1)]), null, 'two online devices are two computers');
 });
 
 test('prefers UUID identity and does not merge a reused serial with a different UUID', () => {
@@ -516,4 +517,12 @@ test('creates a separate manual workstation with no MeshCentral agent link', () 
     assert.equal(asset.manualHardware.model, 'OptiPlex');
     assert.equal(asset.assignment.assignees[0].id, 'reception@example.com');
     assert.ok(asset.history.some((entry) => entry.action === 'workstation.created'));
+});
+
+test('placeholder words are not a serial number or UUID, also when stored as UUID bytes', () => {
+    for (const serial of ['INVALID', ' invalid ', 'Not Specified', 'Default string']) assert.equal(model.normalizeSerial(serial), '', serial);
+    const plain = (word) => Buffer.from(word.padEnd(16, '\0'), 'latin1').toString('hex').replace(/(.{8})(.{4})(.{4})(.{4})(.{12})/, '$1-$2-$3-$4-$5');
+    for (const uuid of ['41564E49-494C-0044-0000-000000000000', plain('INVALID'), plain('Default string'), '03000200-0400-0500-0006-000700080009']) assert.equal(model.normalizeUuid(uuid), '', uuid);
+    for (const uuid of ['4839f0e0-f7c2-11e9-8102-7c8ae10e24cf', '00000000-0000-4000-8000-000000000001']) assert.equal(model.normalizeUuid(uuid), uuid);
+    assert.equal(model.normalizeSerial('INVALID1'), 'INVALID1');
 });

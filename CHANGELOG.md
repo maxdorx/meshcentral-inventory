@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.4.15 - 2026-12-23
+
+- "INVALID" and similar placeholder text is no longer accepted as a serial number or UUID. Computers whose firmware reports it were combined into one record.
+- Records that combined several computers this way are separated at the next synchronization. The record and its history stay with the computer its assigned user is signed in to; the others get their own record.
+- **Delete older record** is only offered when the devices share a real serial number or UUID and no more than one of them is online. Each device is checked again before it is deleted.
+
 ## 1.4.14 - 2026-12-23
 
 - New **Audit log** tab for users with **Manage inventory**. It lists every change to Inventory in one place, made by users or automatically: assignments, status and details, reviews, added and deleted records, settings, backups and exports. Search it, filter by date, user or type of change, and export it to CSV.

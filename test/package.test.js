@@ -1295,7 +1295,7 @@ test('reviews can be cleared and older MeshCentral records deleted, within the u
     put('inventoryasset//bare', { nodeid: 'node//bare', nodeids: ['node//bare'] });
     put('inventoryasset//hidden', { meshid: 'mesh//two' });
     const database = {
-        Get(id, callback) { callback(null, id.startsWith('node/') ? (nodes.has(id) ? [{ _id: id }] : []) : records.has(id) ? [JSON.parse(JSON.stringify(records.get(id)))] : []); },
+        Get(id, callback) { callback(null, id === 'sinode//old' ? [{ _id: id, hardware: { identifiers: { bios_serial: oldSerial } } }] : id.startsWith('node/') ? (nodes.has(id) ? [{ _id: id }] : []) : records.has(id) ? [JSON.parse(JSON.stringify(records.get(id)))] : []); },
         GetAllTypeNoTypeField(type, domain, callback) {
             if (type === 'node') return callback(null, [...nodes].map((id) => ({ _id: id, domain: '', meshid: 'mesh//one', name: id.slice(6) })));
             if (type === 'lastconnect') return callback(null, [{ _id: 'lcnode//old', time: 5 }]);
@@ -1303,7 +1303,7 @@ test('reviews can be cleared and older MeshCentral records deleted, within the u
         },
         Set(document, callback) { records.set(document._id, JSON.parse(JSON.stringify(document))); callback(null); }, Remove() {}
     };
-    let allowed = true;
+    let allowed = true, oldSerial = 'OTHER-PC';
     const plugin = require('../inventory').inventory({
         parent: { db: database, GetConnectivityState: (id) => ({ connectivity: id === 'node//new' ? 1 : 0 }), config: { domains: { '': {} } },
             webserver: { GetAllMeshIdWithRights: () => ['mesh//one'], GetNodeRights: () => rights.value, meshes: { 'mesh//one': { name: 'One' } }, wsagents: {} } },
@@ -1339,6 +1339,8 @@ test('reviews can be cleared and older MeshCentral records deleted, within the u
     rights.value = 0x8000; allowed = false;
     for (const [action, extra] of [['old-records-check', { keep: plan.keep, nodeids: plan.remove }], ['review', { reviewAction: 'reviewed', reason: 'duplicate-asset' }]]) assert.equal((await invoke(action, { ...pc, ...extra })).ok, false, action);
     allowed = true;
+    assert.match((await invoke('old-records-check', { ...pc, keep: plan.keep, nodeids: plan.remove })).error, /does not report the same serial number/);
+    oldSerial = 'SERIAL-9';
     assert.deepEqual((await invoke('old-records-check', { ...pc, keep: plan.keep, nodeids: plan.remove })).result.nodeids, ['node//old']);
     nodes.delete('node//old');
     response = await invoke('old-records-done', pc);
@@ -1346,6 +1348,41 @@ test('reviews can be cleared and older MeshCentral records deleted, within the u
     assert.equal(response.result.asset.nodeid, 'node//new');
     assert.equal(response.result.asset.linkedNodeCount, 1);
     assert.ok(records.get('inventoryasset//pc').history.some((item) => item.action === 'node.removed' && item.actor === 'user//manager'));
+});
+
+test('computers combined by a placeholder serial number and UUID get their own records', async () => {
+    const names = ['OLD-A', 'OLD-B', 'PC-KIM', 'PC-SAM'], uuid = '41564E49-494C-0044-0000-000000000000', online = new Set(['node//PC-KIM', 'node//PC-SAM']);
+    const users = { 'PC-KIM': ['CORP\\\\kim'], 'PC-SAM': ['CORP\\\\sam'] }, records = new Map();
+    const nodes = names.map((name) => ({ _id: `node//${name}`, type: 'node', domain: '', meshid: 'mesh//one', name, users: users[name] || [], agent: { id: 4 } }));
+    const sysinfo = nodes.map((node) => ({ _id: `si${node._id}`, type: 'sysinfo', domain: '', time: 1, hardware: { identifiers: { chassis_serial: 'INVALID', bios_serial: 'INVALID', product_uuid: uuid } } }));
+    records.set('inventoryasset//all', {
+        _id: 'inventoryasset//all', type: 'inventoryasset', domain: '', assetKind: 'workstation', source: 'automatic', nodeid: 'node//PC-SAM', nodeids: ['node//removed', ...nodes.map((node) => node._id)], meshid: 'mesh//one', name: 'PC-SAM', status: 'Assigned',
+        identity: { serial: 'INVALID', uuid: uuid.toLowerCase() }, automatic: {}, manual: { location: 'Lab' }, reviews: [], history: [{ at: 1, actor: 'system', action: 'asset.created', details: 'x' }],
+        assignment: { mode: 'single', assignees: [{ id: 'corp\\\\kim', display: 'CORP\\\\kim', source: 'agent' }], pending: [{ id: 'corp\\\\sam', display: 'CORP\\\\sam' }], initialized: true }
+    });
+    const database = {
+        Get(id, callback) { callback(null, records.has(id) ? [JSON.parse(JSON.stringify(records.get(id)))] : []); },
+        GetAllTypeNoTypeField(type, domain, callback) { callback(null, JSON.parse(JSON.stringify(type === 'node' ? nodes : type === 'sysinfo' ? sysinfo : [...records.values()].filter((record) => record.type === type)))); },
+        Set(document, callback) { records.set(document._id, JSON.parse(JSON.stringify(document))); callback(null); }, Remove(id, callback) { records.delete(id); callback(null); }
+    };
+    const plugin = require('../inventory').inventory({
+        parent: { db: database, GetConnectivityState: (id) => ({ connectivity: online.has(id) ? 1 : 0 }), webserver: { meshes: {}, wsagents: {} }, config: { domains: { '': {} } } },
+        registerPermissions() {}, getAccessPermissions: () => Promise.resolve(() => true)
+    });
+    const workstations = () => [...records.values()].filter((record) => record.type === 'inventoryasset');
+    assert.equal((await runRescan(plugin)).ok, true);
+    const first = workstations().map((asset) => [asset.name, asset.nodeids.join(), asset.status, asset.assignment.assignees.map((user) => user.display).join(), asset.assignment.pending.length]).sort();
+    assert.deepEqual(first, [
+        ['OLD-A', 'node//OLD-A', 'Discovered', '', 0], ['OLD-B', 'node//OLD-B', 'Discovered', '', 0],
+        ['PC-KIM', 'node//PC-KIM', 'Assigned', 'CORP\\\\kim', 0], ['PC-SAM', 'node//PC-SAM', 'Assigned', 'CORP\\\\sam', 0]
+    ]);
+    const kept = records.get('inventoryasset//all');
+    assert.equal(kept.name, 'PC-KIM', 'the record stays with the computer of its assigned user'); assert.equal(kept.manual.location, 'Lab');
+    assert.deepEqual(kept.identity, { serial: '', uuid: '' });
+    assert.match(kept.history.find((item) => item.action === 'identity.separated').details, /PC-SAM.*OLD-|OLD-.*PC-SAM/);
+    assert.equal((await runRescan(plugin, 'again')).ok, true);
+    assert.equal(workstations().length, 4, 'they stay separate');
+    assert.equal(records.get('inventoryasset//all').history.filter((item) => item.action === 'identity.separated').length, 1);
 });
 
 test('the audit log keeps changes, settings and deletions, and needs Manage inventory', async () => {
