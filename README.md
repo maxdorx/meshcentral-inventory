@@ -88,7 +88,7 @@ Inventory and lifecycle management for MeshCentral workstations and peripherals.
 ## Permissions
 
 - **View inventory**: view records within the user's MeshCentral scope.
-- **Manage inventory**: edit lifecycle, assignments, reviews, and manual records.
+- **Manage inventory**: add workstations and peripherals, and edit lifecycle, assignments, reviews, and manual records. Workstations added by a full administrator are visible only to full administrators. Those added by other users are visible to everyone who can view Inventory in the same domain.
 - **Synchronize inventory**: run a full synchronization.
 
 Permissions are configured from the Inventory entry under **My Server → Plugins**.

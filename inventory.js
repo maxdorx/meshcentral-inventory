@@ -28,7 +28,7 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
             },
             can_manage: {
                 title: 'Manage inventory',
-                desc: 'Change lifecycle, manual fields, assignments, and review decisions.',
+                desc: 'Add workstations and peripherals, and change lifecycle, manual fields, assignments, and review decisions.',
                 default: 'denied'
             },
             can_sync: {
@@ -1144,7 +1144,7 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
         return asset;
     }
 
-    function prepareManualWorkstation(input, assets, excludedAsset) {
+    function prepareManualWorkstation(input, assets, excludedAsset, user) {
         const parsed = model.workstationInput(input);
         const errors = parsed.errors.slice();
         const value = parsed.value;
@@ -1161,7 +1161,8 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
             const requested = candidate[field.key];
             if (!requested || (excludedAsset && requested === original[field.key])) continue;
             const duplicate = workstations.find((asset) => workstationIdentifiers(asset)[field.key] === requested);
-            if (duplicate) errors.push(`${field.label} already belongs to ${duplicate.name || duplicate._id}.`);
+            // Do not name a record the user cannot open.
+            if (duplicate) errors.push(`${field.label} already belongs to ${visibleToUser(duplicate, user) ? duplicate.name || duplicate._id : 'another workstation'}.`);
         }
         return { value, errors };
     }
@@ -1305,7 +1306,8 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
                 settings, settingsWarning: settingsWarning(domain, settings),
                 peripheralTypes: model.PERIPHERAL_TYPES,
                 capabilities: {
-                    canCreateManualWorkstation: isFullAdmin(session.user),
+                    canCreateManualWorkstation: check('can_manage'),
+                    isFullAdmin: isFullAdmin(session.user),
                     canBackupRestore: isFullAdmin(session.user) && check('can_manage')
                 }
             };
@@ -1360,15 +1362,17 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
         }
 
         if (action === 'workstation-create') {
-            if (!isFullAdmin(session.user)) throw new Error('Only a full administrator can create a domain-wide manual workstation.');
             const check = await permissions(session.user, {});
             if (!check('can_manage')) throw new Error('Permission denied.');
             return withQueue(`domain:${domain}`, async () => {
                 const assets = await dbAll('inventoryasset', domain);
-                const prepared = prepareManualWorkstation(command.workstation || {}, assets, null);
+                const prepared = prepareManualWorkstation(command.workstation || {}, assets, null, session.user);
                 if (prepared.errors.length > 0) throw new Error(prepared.errors.join(' '));
                 const seed = `manual-workstation\n${Date.now()}\n${crypto.randomBytes(16).toString('hex')}`;
                 const asset = model.createManualWorkstation(assetId(domain, seed), domain, prepared.value, session.user._id, Date.now());
+                // A record without a device group is visible only to full administrators,
+                // so one added by anyone else is shared like an unlinked peripheral.
+                if (!isFullAdmin(session.user)) asset.scope = { kind: 'domain' };
                 await dbSetAsset(asset);
                 return { kind: 'workstation-created', asset: publicAsset(asset, true, session.user) };
             });
@@ -1465,7 +1469,7 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
                         notes: changes.notes !== undefined ? changes.notes : asset.manual && asset.manual.notes
                     };
                     const assets = await dbAll('inventoryasset', domain);
-                    const prepared = prepareManualWorkstation(row, assets, asset);
+                    const prepared = prepareManualWorkstation(row, assets, asset, session.user);
                     if (prepared.errors.length > 0) throw new Error(prepared.errors.join(' '));
                     if (manualWorkstationUnchanged(asset, prepared.value)) {
                         return { kind: 'asset', asset: publicAsset(asset, true, session.user), unchanged: true };

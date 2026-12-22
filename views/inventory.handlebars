@@ -37,6 +37,11 @@
         .inv-table-wrap { flex: 1 1 auto; min-height: 180px; overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
         .inv-table, .inv-preview { width: 100%; border-collapse: collapse; min-width: 760px; }
         .inv-table th, .inv-preview th { position: sticky; top: 0; z-index: 1; text-align: left; white-space: nowrap; }
+        /* Every column is as wide as its data; the last one takes the rest. */
+        .inv-table.fit th, .inv-table.fit td { white-space: nowrap; }
+        .inv-table.fit th:not(:last-child), .inv-table.fit td:not(:last-child) { padding-right: 28px; }
+        .inv-table.fit th:last-child, .inv-table.fit td:last-child { width: 100%; }
+        .inv-table.fit td:not(:last-child) { max-width: 360px; overflow: hidden; text-overflow: ellipsis; }
         html.inv-classic .inv-table th, html.inv-classic .inv-table td, html.inv-classic .inv-preview th, html.inv-classic .inv-preview td { padding: 4px 6px; }
         .inv-table tbody tr { cursor: pointer; }
         .inv-device-cell { min-width: 140px; }
@@ -98,6 +103,7 @@
         .inv-modal-backdrop, .inv-modal-backdrop.modal { position: fixed; inset: 0; z-index: 30; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgba(0, 0, 0, .5); }
         .inv-modal-backdrop.inv-hidden { display: none !important; }
         .inv-modal { width: min(920px, 100%); max-height: calc(100vh - 32px); display: flex; flex-direction: column; overflow: hidden; }
+        .inv-modal.inv-modal-small { width: min(560px, 100%); }
         .inv-modal-header, .inv-modal-footer { flex: 0 0 auto; }
         .inv-modal-body { flex: 1 1 auto; min-height: 0; overflow: auto; overscroll-behavior: contain; }
         html.inv-classic #dialog.inv-modal { position: relative; top: auto; left: auto; width: min(920px, 100%); }
@@ -197,6 +203,9 @@
 
         <div class="inv-toolbar">
             <input class="inv-input" id="searchInput" type="search" placeholder="Search device or assigned user…">
+            <button class="inv-button" id="filtersButton" type="button" aria-haspopup="dialog">Filters</button>
+            <!-- The filters in use. The Filters dialog edits copies, so Cancel changes nothing. -->
+            <span class="inv-hidden" id="filterValues">
             <select class="inv-select" id="statusFilter"><option value="">All lifecycle states</option></select>
             <select class="inv-select inv-hidden" id="typeFilter"><option value="">All peripheral types</option></select>
             <select class="inv-select" id="reviewFilter">
@@ -213,6 +222,7 @@
                 <option value="stale90">Not seen for 90+ days</option>
             </select>
             <select class="inv-select" id="recordFilter"><option value="active">Active records</option><option value="archived">Archived records</option></select>
+            </span>
             <span class="inv-toolbar-spacer"></span>
             <select class="inv-select" id="pageSize" aria-label="Rows per page">
                 <option value="10">10 per page</option>
@@ -227,8 +237,22 @@
             </div>
         </div>
 
+        <div class="inv-toolbar inv-hidden" id="activeFilters"></div>
+
+        <div class="inv-modal-backdrop inv-hidden" id="filtersModal">
+            <div class="inv-modal inv-modal-small" role="dialog" aria-modal="true" aria-labelledby="filtersModalTitle">
+                <div class="inv-modal-header"><h2 id="filtersModalTitle">Filters</h2><button class="inv-close" id="closeFiltersModal" type="button" aria-label="Close">×</button></div>
+                <div class="inv-modal-body"><div class="inv-form-grid" id="filtersForm"></div></div>
+                <div class="inv-modal-footer">
+                    <button class="inv-button" id="clearFiltersForm" type="button">Clear</button>
+                    <button class="inv-button" id="cancelFilters" type="button">Cancel</button>
+                    <button class="inv-button primary" id="applyFilters" type="button">OK</button>
+                </div>
+            </div>
+        </div>
+
         <div class="inv-table-wrap">
-            <table class="inv-table">
+            <table class="inv-table fit">
                 <caption class="inv-sr-only" id="inventoryTableCaption">Workstation inventory</caption>
                 <thead id="assetHead"><tr>
                     <th>Device</th><th>Status</th><th>Assignee</th><th>Serial</th><th>UUID</th>
@@ -636,7 +660,7 @@
         byId('peripheralsTab').setAttribute('aria-selected', state.activeTab === 'peripherals' ? 'true' : 'false');
         var peripherals = state.activeTab === 'peripherals';
         byId('rescanButton').classList.toggle('inv-hidden', peripherals || !can('can_sync'));
-        byId('settingsButton').classList.toggle('inv-hidden', !state.capabilities.canCreateManualWorkstation || !can('can_manage'));
+        byId('settingsButton').classList.toggle('inv-hidden', !state.capabilities.isFullAdmin || !can('can_manage'));
         byId('addWorkstationButton').classList.toggle('inv-hidden', peripherals || !can('can_manage') || !state.capabilities.canCreateManualWorkstation);
         byId('templateButton').classList.toggle('inv-hidden', !peripherals || !can('can_manage'));
         byId('importButton').classList.toggle('inv-hidden', !peripherals || !can('can_manage'));
@@ -892,7 +916,61 @@
         });
     }
 
+    function textCell(content) { var cell = node('td', '', content); cell.title = content; return cell; }
+    var FILTERS = [['statusFilter', 'Lifecycle state'], ['typeFilter', 'Peripheral type'], ['reviewFilter', 'Review state'], ['presenceFilter', 'Agent state'], ['recordFilter', 'Records']];
+    function shownFilters() { return FILTERS.filter(function (item) { return !byId(item[0]).classList.contains('inv-hidden'); }); }
+    function setFilter(id, next) {
+        if (byId(id).value === next) return;
+        byId(id).value = next;
+        byId(id).dispatchEvent(new Event('change'));
+    }
+    function renderFilters() {
+        var row = byId('activeFilters');
+        var active = shownFilters().filter(function (item) { return byId(item[0]).selectedIndex > 0; });
+        byId('filtersButton').textContent = 'Filters' + (active.length ? ' (' + active.length + ')' : '');
+        clear(row);
+        row.classList.toggle('inv-hidden', !active.length);
+        if (!active.length) return;
+        active.forEach(function (item) {
+            var select = byId(item[0]), label = item[1] + ': ' + select.options[select.selectedIndex].text;
+            var chip = node('button', 'inv-button', label + ' \u2715');
+            chip.type = 'button';
+            chip.title = 'Remove filter';
+            chip.setAttribute('aria-label', 'Remove filter ' + label);
+            chip.addEventListener('click', function () { setFilter(item[0], select.options[0].value); });
+            row.appendChild(chip);
+        });
+        var all = node('button', 'inv-button', 'Clear all');
+        all.type = 'button';
+        all.addEventListener('click', function () { active.forEach(function (item) { setFilter(item[0], byId(item[0]).options[0].value); }); });
+        row.appendChild(all);
+    }
+    function openFiltersModal() {
+        var form = byId('filtersForm');
+        clear(form);
+        shownFilters().forEach(function (item) {
+            var field = node('div', 'inv-field'), label = node('label', '', item[1]), copy = byId(item[0]).cloneNode(true);
+            copy.id = 'edit-' + item[0];
+            copy.value = byId(item[0]).value;
+            copy.setAttribute('data-filter', item[0]);
+            label.htmlFor = copy.id;
+            field.appendChild(label);
+            field.appendChild(copy);
+            form.appendChild(field);
+        });
+        state.modalTrigger = document.activeElement;
+        byId('filtersModal').classList.remove('inv-hidden');
+        if (form.querySelector('select')) form.querySelector('select').focus();
+    }
+    function closeFiltersModal() {
+        byId('filtersModal').classList.add('inv-hidden');
+        if (state.modalTrigger && state.modalTrigger.focus) state.modalTrigger.focus();
+        state.modalTrigger = null;
+    }
+    function filterCopies() { return Array.prototype.slice.call(byId('filtersForm').querySelectorAll('select')); }
+
     function renderRows() {
+        renderFilters();
         var filtered = filteredAssets();
         var pages = Math.max(1, Math.ceil(filtered.length / state.pageSize));
         if (state.page > pages) state.page = pages;
@@ -941,10 +1019,10 @@
                 var peripheralStatus = document.createElement('td');
                 peripheralStatus.appendChild(node('span', 'inv-badge ' + statusClass(asset.status), asset.status));
                 row.appendChild(peripheralStatus);
-                row.appendChild(node('td', '', assignmentText(asset)));
+                row.appendChild(textCell(assignmentText(asset)));
                 row.appendChild(node('td', 'inv-mono', value(asset.manual && asset.manual.assetTag, '—')));
-                row.appendChild(node('td', '', value(asset.links && asset.links.workstationName, '—')));
-                row.appendChild(node('td', '', value(asset.manual && asset.manual.location, '—')));
+                row.appendChild(textCell(value(asset.links && asset.links.workstationName, '—')));
+                row.appendChild(textCell(value(asset.manual && asset.manual.location, '—')));
                 body.appendChild(row);
                 return;
             }
@@ -959,8 +1037,8 @@
             var statusCell = document.createElement('td');
             statusCell.appendChild(node('span', 'inv-badge ' + statusClass(asset.status), asset.status));
             row.appendChild(statusCell);
-            row.appendChild(node('td', '', assignmentText(asset)));
-            row.appendChild(node('td', '', value(asset.manual && asset.manual.location, '—')));
+            row.appendChild(textCell(assignmentText(asset)));
+            row.appendChild(textCell(value(asset.manual && asset.manual.location, '—')));
             var agentCondition = isManualWorkstation(asset) ? 'No agent' : value(asset.automatic && asset.automatic.condition, asset.automatic && asset.automatic.nodeExists === false ? 'Node missing' : (asset.automatic && asset.automatic.online ? 'Online' : 'Offline'));
             var agentCell = document.createElement('td');
             agentCell.appendChild(node('span', 'inv-presence ' + (agentCondition === 'Online' ? 'inv-online' : 'inv-offline'), agentCondition));
@@ -1118,12 +1196,12 @@
                     addAction('Archive', function () { reviewAction('archive', item.reason); });
                     addAction('Retire', function () { reviewAction('retire', item.reason); });
                 }
-                if (item.reason === 'archived-returned' && state.capabilities.canCreateManualWorkstation) addAction('Restore', function () { reviewAction('restore', item.reason); });
+                if (item.reason === 'archived-returned' && state.capabilities.isFullAdmin) addAction('Restore', function () { reviewAction('restore', item.reason); });
                 line.appendChild(actions);
             }
             container.appendChild(line);
         });
-        if (asset.recordState === 'Archived' && can('can_manage') && state.capabilities.canCreateManualWorkstation && !(asset.reviews || []).some(function (item) { return item.reason === 'archived-returned'; })) {
+        if (asset.recordState === 'Archived' && can('can_manage') && state.capabilities.isFullAdmin && !(asset.reviews || []).some(function (item) { return item.reason === 'archived-returned'; })) {
             var restore = node('button', 'inv-button small', 'Restore archived record');
             restore.type = 'button';
             restore.addEventListener('click', function () { reviewAction('restore', ''); });
@@ -1824,6 +1902,14 @@
         byId('reviewFilter').addEventListener('change', function () { state.page = 1; state.cardFilter = ''; renderSummary(); renderRows(); });
         byId('presenceFilter').addEventListener('change', function () { state.page = 1; renderRows(); });
         byId('recordFilter').addEventListener('change', function () { state.page = 1; state.cardFilter = ''; renderSummary(); renderRows(); });
+        byId('filtersButton').addEventListener('click', openFiltersModal);
+        byId('closeFiltersModal').addEventListener('click', closeFiltersModal);
+        byId('cancelFilters').addEventListener('click', closeFiltersModal);
+        byId('clearFiltersForm').addEventListener('click', function () { filterCopies().forEach(function (copy) { copy.selectedIndex = 0; }); });
+        byId('applyFilters').addEventListener('click', function () {
+            filterCopies().forEach(function (copy) { setFilter(copy.getAttribute('data-filter'), copy.value); });
+            closeFiltersModal();
+        });
         byId('pageSize').addEventListener('change', function () { state.pageSize = Number(this.value) || 25; state.page = 1; renderRows(); });
         byId('previousPage').addEventListener('click', function () { if (state.page > 1) { state.page--; renderRows(); } });
         byId('nextPage').addEventListener('click', function () { var pages = Math.max(1, Math.ceil(filteredAssets().length / state.pageSize)); if (state.page < pages) { state.page++; renderRows(); } });
@@ -1895,6 +1981,7 @@
                     else if (modal.id === 'peripheralModal') closePeripheralModal();
                     else if (modal.id === 'importModal') closeImportModal();
                     else if (modal.id === 'settingsModal') closeSettingsModal();
+                    else if (modal.id === 'filtersModal') closeFiltersModal();
                 } else {
                     byId('dashboardMoreMenu').open = false;
                     byId('detailMoreMenu').open = false;

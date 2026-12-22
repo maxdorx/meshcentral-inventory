@@ -551,7 +551,8 @@ test('inventory list is read-only and only returns assets in the users accessibl
 
     assert.equal(response.ok, true);
     assert.deepEqual(response.result.assets.map((asset) => asset.name), ['DOMAIN-HEADSET', 'VISIBLE-MOUSE', 'VISIBLE-PC']);
-    assert.equal(response.result.capabilities.canCreateManualWorkstation, false);
+    assert.equal(response.result.capabilities.canCreateManualWorkstation, true);
+    assert.equal(response.result.capabilities.isFullAdmin, false);
     assert.equal(inventoryReads, 1);
     assert.equal(writes, 0);
 });
@@ -604,12 +605,14 @@ test('a scoped manager cannot link a peripheral to a workstation outside their d
     assert.equal(response.result.rows[0].linkedWorkstation.name, 'VISIBLE-PC');
 });
 
-test('manual workstation creation is restricted to full administrators', async () => {
-    let writes = 0;
+test('adding a workstation needs the Manage inventory permission, not a full administrator', async () => {
+    let writes = 0, manage = false;
+    const saved = [];
+    const hidden = { _id: 'inventoryasset//hidden', type: 'inventoryasset', domain: '', name: 'SECRET-PC', meshid: 'mesh//other', nodeid: 'node//x', status: 'Assigned', identity: { serial: 'TAKEN-001' }, manual: {} };
     const database = {
         Get(id, callback) { callback(null, []); }, Remove() {},
-        GetAllTypeNoTypeField(type, domain, callback) { callback(null, []); },
-        Set(document, callback) { writes++; callback(null); }
+        GetAllTypeNoTypeField(type, domain, callback) { callback(null, type === 'inventoryasset' ? [hidden, ...saved] : []); },
+        Set(document, callback) { writes++; if (document.type === 'inventoryasset') saved.push(document); callback(null); }
     };
     const pluginHandler = {
         parent: {
@@ -618,24 +621,45 @@ test('manual workstation creation is restricted to full administrators', async (
             config: { domains: { '': {} } }
         },
         registerPermissions() {},
-        getAccessPermissions() { return Promise.resolve(() => true); }
+        getAccessPermissions() { return Promise.resolve((name) => name === 'can_manage' ? manage : true); }
     };
     const plugin = require('../inventory').inventory(pluginHandler);
     const session = {
         domain: { id: '' }, user: { _id: 'user//manager', domain: '', siteadmin: 0 },
         ws: { send(message) { session.response(JSON.parse(message)); } }
     };
-    const response = await new Promise((resolve) => {
+    const create = (serial) => new Promise((resolve) => {
         session.response = resolve;
-        plugin.serveraction({
-            requestId: 'manual-workstation-denied', pluginaction: 'workstation-create',
-            workstation: { name: 'Unauthorized manual workstation', serial: 'NOPE-001' }
-        }, session);
+        plugin.serveraction({ requestId: 'create-' + serial, pluginaction: 'workstation-create', workstation: { name: 'New workstation', serial } }, session);
     });
 
+    let response = await create('NEW-001');
     assert.equal(response.ok, false);
-    assert.match(response.error, /full administrator/i);
+    assert.match(response.error, /Permission denied/);
     assert.equal(writes, 0);
+
+    manage = true;
+    response = await create('TAKEN-001');
+    assert.equal(response.ok, false);
+    assert.match(response.error, /another workstation/);
+    assert.doesNotMatch(response.error, /SECRET-PC/, 'a record the user cannot open is not named');
+    assert.equal(writes, 0);
+
+    response = await create('NEW-001');
+    assert.equal(response.ok, true, response.error);
+    assert.equal(response.result.kind, 'workstation-created');
+    assert.ok(writes > 0);
+
+    const list = () => new Promise((resolve) => {
+        session.response = resolve;
+        plugin.serveraction({ requestId: 'list-' + Math.random(), pluginaction: 'list' }, session);
+    });
+    assert.deepEqual((await list()).result.assets.map((asset) => asset.name), ['New workstation'], 'still visible after a reload');
+
+    session.user.siteadmin = 0xFFFFFFFF;
+    assert.equal((await create('ADMIN-001')).ok, true);
+    session.user.siteadmin = 0;
+    assert.equal((await list()).result.assets.length, 1, 'a record added by a full administrator stays private');
 });
 
 test('full synchronization loads the inventory collection once for all nodes', async () => {

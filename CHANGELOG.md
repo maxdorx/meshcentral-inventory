@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.4.9 - 2026-12-22
+
+- Users with the **Manage inventory** permission can add workstations. This no longer needs a full administrator. Inventory settings, backups and restoring archived records still do. Workstations they add are visible to everyone who can view Inventory; those added by a full administrator stay visible only to full administrators.
+- An error about a duplicate serial number, UUID or asset tag no longer names a workstation the user cannot open.
+- The filters moved to a **Filters** dialog, so the toolbar fits on one line. Active filters are listed under the toolbar and can be removed one at a time.
+- Table columns are as wide as their data.
+
 ## 1.4.8 - 2026-12-17
 
 - Show a one-line description beside the Synchronize, More and Add buttons, as in ScriptTask, instead of an empty space under the heading.
