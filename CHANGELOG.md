@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.4.18 - 2026-12-23
+
+- **Export CSV** is now a button. The **More** menu only appears on the Peripherals tab, where it contains the CSV import and template.
+- The **Needs review** box comes last, set apart from the status boxes, because its devices are also counted in those. A **Lost or stolen** box appears when a device has that status, so the status boxes always add up to the total.
+
 ## 1.4.17 - 2026-12-23
 
 - The **Needs review** list shows a short detail and the available actions for every reason, so you can resolve them without opening each workstation: assign or dismiss a new user, keep, snooze, archive or retire an inactive device, delete a record whose MeshCentral device is gone, and mark other reasons as reviewed.

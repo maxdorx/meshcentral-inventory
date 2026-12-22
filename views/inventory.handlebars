@@ -86,6 +86,7 @@ window.hostPage = (function () {
         .inv-tabbar > .inv-subtitle { align-self: center; }
         .inv-grid { display: flex; flex-wrap: wrap; align-items: stretch; gap: 6px; margin-bottom: 10px; }
         .inv-card { flex: 1 1 140px; display: flex; align-items: baseline; justify-content: space-between; gap: 10px; text-align: left; }
+        .inv-card-apart { margin-left: 18px; }
         .inv-card-value { margin: 0; font-weight: bold; font-size: 1.3em; }
         html.inv-modern .inv-card.attention .inv-card-value { color: var(--bs-warning); }
         html.inv-classic .inv-card.attention .inv-card-value { color: #c80; }
@@ -224,10 +225,10 @@ window.hostPage = (function () {
             <div class="inv-subtitle inv-hidden" id="inventorySubtitle"></div>
             <div class="inv-actions">
                 <button class="inv-button" id="rescanButton" type="button">Synchronize</button>
+                <button class="inv-button" id="exportButton" type="button">Export CSV</button>
                 <details class="inv-more" id="dashboardMoreMenu">
                     <summary class="inv-button" aria-label="More inventory actions">More ▾</summary>
                     <div class="inv-menu" role="menu">
-                        <button class="inv-button" id="exportButton" type="button" role="menuitem">Export CSV</button>
                         <button class="inv-button" id="templateButton" type="button" role="menuitem">Download CSV template</button>
                         <button class="inv-button" id="importButton" type="button" role="menuitem">Import CSV</button>
                     </div>
@@ -793,7 +794,9 @@ window.hostPage = (function () {
         byId('settingsTab').setAttribute('aria-selected', settings ? 'true' : 'false');
         byId('settingsTab').classList.toggle('inv-hidden', !can('can_manage'));
         byId('dashboard').classList.toggle('inv-settings-open', settings);
-        byId('dashboardMoreMenu').classList.toggle('inv-hidden', settings);
+        byId('exportButton').classList.toggle('inv-hidden', settings);
+        // Import and its template are for peripherals only.
+        byId('dashboardMoreMenu').classList.toggle('inv-hidden', nextTab !== 'peripherals' || !can('can_manage'));
         var peripherals = state.activeTab === 'peripherals';
         byId('rescanButton').classList.toggle('inv-hidden', auditing || settings || peripherals || !(can('can_sync') || can('can_manage')));
         byId('addWorkstationButton').classList.toggle('inv-hidden', auditing || settings || peripherals || !can('can_manage') || !state.capabilities.canCreateManualWorkstation);
@@ -991,12 +994,13 @@ window.hostPage = (function () {
     }
 
     function summarizeAssets(assets) {
-        var result = { total: assets.length, assigned: 0, available: 0, review: 0, repair: 0, retired: 0 };
+        var result = { total: assets.length, assigned: 0, available: 0, review: 0, repair: 0, retired: 0, lost: 0 };
         assets.forEach(function (asset) {
             if (asset.status === 'Assigned') result.assigned++;
             if (asset.status === 'Available' || asset.status === 'Discovered') result.available++;
             if (asset.status === 'In Repair') result.repair++;
             if (asset.status === 'Retired') result.retired++;
+            if (asset.status === 'Lost/Stolen') result.lost++;
             if (needsReview(asset)) result.review++;
         });
         return result;
@@ -1018,16 +1022,19 @@ window.hostPage = (function () {
             [state.activeTab === 'peripherals' ? 'Total peripherals' : 'Total workstations', summary.total || 0, 'all'],
             ['Assigned', summary.assigned || 0, 'assigned'],
             ['Available', summary.available || 0, 'available'],
-            ['Needs review', summary.review || 0, 'review'],
             ['In repair', summary.repair || 0, 'repair'],
             ['Retired', summary.retired || 0, 'retired']
         ];
+        // The boxes up to here add up to the total. Needs review overlaps with them.
+        if (summary.lost) cards.push(['Lost or stolen', summary.lost, 'lost']);
+        cards.push(['Needs review', summary.review || 0, 'review', 'Also counted in the other boxes']);
         var container = byId('summaryCards');
         clear(container);
         cards.forEach(function (item) {
             var active = (item[2] === 'all' && !state.cardFilter) || state.cardFilter === item[2];
             var card = node('button', 'inv-card' + (active ? ' active' : '') + (item[2] === 'review' && item[1] > 0 ? ' attention' : ''));
             card.type = 'button';
+            if (item[3]) { card.title = item[3]; card.classList.add('inv-card-apart'); }
             card.setAttribute('aria-pressed', active ? 'true' : 'false');
             card.addEventListener('click', function () { selectCardFilter(item[2]); });
             card.appendChild(node('div', 'inv-card-label', item[0]));
@@ -1049,6 +1056,7 @@ window.hostPage = (function () {
             if (state.cardFilter === 'review' && !needsReview(asset)) return false;
             if (state.cardFilter === 'repair' && asset.status !== 'In Repair') return false;
             if (state.cardFilter === 'retired' && asset.status !== 'Retired') return false;
+            if (state.cardFilter === 'lost' && asset.status !== 'Lost/Stolen') return false;
             if (status && asset.status !== status) return false;
             if (peripheralType && (!asset.peripheral || asset.peripheral.type !== peripheralType)) return false;
             if (review === 'review' && !needsReview(asset)) return false;
@@ -2445,7 +2453,7 @@ window.hostPage = (function () {
         byId('detail').addEventListener('input', updateDetailDirty);
         byId('detail').addEventListener('change', updateDetailDirty);
         byId('deleteButton').addEventListener('click', function () { byId('detailMoreMenu').open = false; deleteAsset(); });
-        byId('exportButton').addEventListener('click', function () { byId('dashboardMoreMenu').open = false; exportCsv(); });
+        byId('exportButton').addEventListener('click', exportCsv);
         byId('rescanButton').addEventListener('click', function () { send('rescan', {}); });
         byId('settingsPage').addEventListener('input', updateSettingsDirty);
         byId('settingsPage').addEventListener('change', updateSettingsDirty);
