@@ -221,3 +221,42 @@ test('the time to send follows the selected time zone', async () => {
         assert.equal(s.mails.length, 1);
     } finally { s.restore(); }
 });
+
+test('the start of a repair can be edited, and the emails follow it', async () => {
+    const entry = (at) => [{ at, action: 'lifecycle.changed', details: 'Assigned \u2192 In Repair' }];
+    const automatic = (id, extra) => repair(id, START, { source: 'automatic', manualHardware: undefined, history: entry(START), manual: {}, ...extra });
+    const s = await server([automatic('A'), automatic('B'), peripheral('SCREEN', START, { manual: {}, identity: { serial: '' } })]), id = (name) => `inventoryasset//${name}`;
+    const edit = (name, repairDate, changes) => s.ask('update', { assetId: id(name), changes: { ...changes, repairDate }, timeZone: 'Asia/Dubai' });
+    const start = (name) => new Date(email.repairStart(s.store.get(id(name)))).toISOString().slice(0, 10), at = (day) => { s.now = START + day * DAY + 3600000; return s.tick(); };
+    try {
+        await s.ask('email-save', { config: { ...CONFIG, peripherals: true } });
+        s.now = START + DAY;
+        // Earlier: the first email is due at the next check.
+        assert.equal((await edit('A', '2026-12-01')).ok, true);
+        assert.equal(start('A'), '2026-12-01');
+        assert.equal((await edit('SCREEN', '2026-12-10')).ok, true);
+        assert.equal(start('SCREEN'), '2026-12-10');
+        await at(1);
+        assert.equal(s.mails.length, 1);
+        assert.match(s.mails[0].text, /Name: A\n/); assert.match(s.mails[0].text, /Name: SCREEN\n/); assert.doesNotMatch(s.mails[0].text, /Name: B\n/);
+        assert.ok((await s.audit()).some((item) => /In repair since: 2026-12-14 \u2192 2026-12-01/.test(item.details)));
+        // A second edit does not repeat the email, and the escalation keeps its day.
+        await edit('A', '2026-12-05'); await at(2);
+        assert.equal(s.mails.length, 1);
+        // Later than the history entry: the entered date counts.
+        s.now = START + 3 * DAY; await edit('B', '2026-12-16'); assert.equal(start('B'), '2026-12-16');
+        await at(5); assert.equal(s.mails.length, 1);
+        await at(6); assert.deepEqual(s.mails.slice(1).map((mail) => [/Escalation/.test(mail.subject), /Name: A\n/.test(mail.text), /Name: B\n/.test(mail.text)]), [[true, true, false]]);
+        await at(7); assert.match(s.mails[2].text, /Name: B\n/);
+        // The same day is no change. Wrong dates are refused and nothing is saved.
+        assert.equal((await edit('B', '2026-12-16')).result.unchanged, true);
+        for (const bad of ['', '2026-12-31', '0002-12-01', 'x']) assert.equal((await edit('B', bad, { location: 'Shelf' })).ok, false);
+        assert.equal(s.store.get(id('B')).manual.location, undefined);
+        // Status and date in one save, and a new repair starts without the old date.
+        await s.ask('update', { assetId: id('B'), changes: { status: 'Available' } });
+        assert.equal(s.store.get(id('B')).repairSince, undefined); assert.equal(s.store.get(id('B')).repairDateEntered, undefined);
+        await edit('B', '2026-12-18', { status: 'In Repair' }); assert.equal(start('B'), '2026-12-18');
+        await s.ask('update', { assetId: id('B'), changes: { status: 'Available' } });
+        await s.ask('update', { assetId: id('B'), changes: { status: 'In Repair' } }); assert.equal(s.store.get(id('B')).repairSince, s.now);
+    } finally { s.restore(); }
+});

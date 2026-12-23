@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.7.0 - 2026-12-23
+
+- You can change the start of a repair: open a workstation or peripheral with the status **In Repair** and edit **In repair since**. The days in repair and the repair emails follow the new date. An email that was already sent is not sent again.
+- The change is in the history of the device and in the audit log.
+
 ## 1.6.0 - 2026-12-23
 
 - **Send email** is now also on the **Peripherals** tab, for a list of the selected peripherals.

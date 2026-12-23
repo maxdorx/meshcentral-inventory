@@ -479,6 +479,7 @@ window.hostPage = (function () {
                     <h2>Lifecycle</h2>
                     <div class="inv-form-grid">
                         <div class="inv-field"><label for="statusInput">Status</label><select class="inv-select" id="statusInput"></select></div>
+                        <div class="inv-field inv-hidden" id="repairDateField"><label for="repairDateInput">In repair since</label><input class="inv-input" id="repairDateInput" type="date" min="2000-01-01"></div>
                         <div class="inv-field"><label for="assetTagInput">Asset tag</label><input class="inv-input" id="assetTagInput" maxlength="128"></div>
                         <div class="inv-field"><label for="locationInput">Location</label><input class="inv-input" id="locationInput" maxlength="256"></div>
                         <div class="inv-field"><label for="purchaseDateInput">Purchase date</label><input class="inv-input" id="purchaseDateInput" type="date"></div>
@@ -1706,6 +1707,7 @@ window.hostPage = (function () {
         'identity.separated': 'Devices separated',
         'identity.merge-repaired': 'Duplicate records repaired',
         'lifecycle.changed': 'Status changed',
+        'repair.date-changed': 'Repair date changed',
         'node.linked': 'MeshCentral node linked',
         'node.removed': 'Older MeshCentral record deleted',
         'asset.deleted': 'Record deleted',
@@ -1826,6 +1828,9 @@ window.hostPage = (function () {
             ? value(asset.peripheral.type, 'Peripheral') + ' · Manual · No agent'
             : (manualWorkstation ? 'Manual · No agent' : value(asset.meshName, 'No device group')) + ' · ' + value(asset.identity.serial || asset.identity.uuid, 'No hardware identifier');
         byId('statusInput').value = asset.status;
+        byId('repairDateInput').value = asset.status === 'In Repair' ? dayValue(asset.repairSince) : '';
+        byId('repairDateInput').max = dayValue(Date.now());
+        showRepairDate();
         byId('assetTagInput').value = value(asset.manual.assetTag);
         byId('locationInput').value = value(asset.manual.location);
         byId('purchaseDateInput').value = value(asset.manual.purchaseDate);
@@ -1905,6 +1910,16 @@ window.hostPage = (function () {
         send('get', { assetId: id });
     }
 
+    function dayValue(time) {
+        var date = new Date(time || Date.now());
+        return date.getFullYear() + '-' + String(date.getMonth() + 1).padStart(2, '0') + '-' + String(date.getDate()).padStart(2, '0');
+    }
+    // The repair date is only shown for the status In Repair. A new repair starts today.
+    function showRepairDate() {
+        var repair = byId('statusInput').value === 'In Repair', field = byId('repairDateField');
+        if (repair && field.classList.contains('inv-hidden') && !byId('repairDateInput').value) byId('repairDateInput').value = dayValue();
+        field.classList.toggle('inv-hidden', !repair);
+    }
     function detailFormValue() {
         if (!state.selected) return {};
         var changes = {
@@ -1915,6 +1930,7 @@ window.hostPage = (function () {
             warrantyEnd: byId('warrantyEndInput').value,
             notes: byId('notesInput').value
         };
+        if (changes.status === 'In Repair') changes.repairDate = byId('repairDateInput').value;
         if (isPeripheral(state.selected)) {
             changes.peripheralType = byId('peripheralTypeInput').value;
             changes.name = byId('peripheralNameInput').value;
@@ -1943,6 +1959,7 @@ window.hostPage = (function () {
 
     function updateDetailDirty() {
         if (!state.selected) return;
+        showRepairDate();
         setDetailDirty(JSON.stringify(detailFormValue()) !== state.detailBaseline);
     }
 
@@ -1981,7 +1998,8 @@ window.hostPage = (function () {
         }
         send('update', {
             assetId: state.selected.id,
-            changes: changes
+            changes: changes,
+            timeZone: timeZone()
         });
     }
 

@@ -1542,6 +1542,136 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
         return Object.assign({ kind: 'email-sent' }, await sendEmail(domain, audience, message, session.user._id));
     }
 
+    async function updateFields(asset, changes, session, domain) {
+        const previousStatus = asset.status, before = model.editableFields(asset);
+        if (isPeripheral(asset)) {
+            const currentUser = asset.assignment && asset.assignment.assignees && asset.assignment.assignees[0];
+            const row = {
+                peripheralType: changes.peripheralType !== undefined ? changes.peripheralType : asset.peripheral && asset.peripheral.type,
+                name: changes.name !== undefined ? changes.name : asset.name,
+                assetTag: changes.assetTag !== undefined ? changes.assetTag : asset.manual && asset.manual.assetTag,
+                serial: changes.serial !== undefined ? changes.serial : asset.identity && asset.identity.serial,
+                manufacturer: changes.manufacturer !== undefined ? changes.manufacturer : asset.peripheral && asset.peripheral.manufacturer,
+                model: changes.model !== undefined ? changes.model : asset.peripheral && asset.peripheral.model,
+                assignedUser: changes.assignedUser !== undefined ? changes.assignedUser : currentUser && (currentUser.display || currentUser.id),
+                linkedWorkstation: changes.linkedWorkstation !== undefined ? changes.linkedWorkstation : asset.links && asset.links.workstationAssetId,
+                status: changes.status !== undefined ? changes.status : asset.status,
+                location: changes.location !== undefined ? changes.location : asset.manual && asset.manual.location,
+                purchaseDate: changes.purchaseDate !== undefined ? changes.purchaseDate : asset.manual && asset.manual.purchaseDate,
+                warrantyEnd: changes.warrantyEnd !== undefined ? changes.warrantyEnd : asset.manual && asset.manual.warrantyEnd,
+                notes: changes.notes !== undefined ? changes.notes : asset.manual && asset.manual.notes
+            };
+            const assets = await dbAll('inventoryasset', domain);
+            const prepared = preparePeripheralRows([row], assets, asset._id, session.user)[0];
+            if (prepared.errors.length > 0) throw new Error(prepared.errors.join(' '));
+            const value = prepared.value;
+            if (peripheralUnchanged(asset, value, prepared.linkedWorkstation)) {
+                return Object.assign(await assetResponse(asset, session), { unchanged: true });
+            }
+            asset.name = value.name;
+            asset.status = value.status;
+            asset.identity = { serial: value.serial, uuid: '' };
+            asset.peripheral = { type: value.peripheralType, manufacturer: value.manufacturer, model: value.model };
+            asset.links = prepared.linkedWorkstation ? {
+                workstationAssetId: prepared.linkedWorkstation._id,
+                workstationName: prepared.linkedWorkstation.name || '',
+                workstationNodeId: prepared.linkedWorkstation.nodeid || ''
+            } : {};
+            applyPeripheralScope(asset, prepared.linkedWorkstation);
+            asset.manual = {
+                assetTag: value.assetTag, location: value.location, notes: value.notes,
+                purchaseDate: value.purchaseDate, warrantyEnd: value.warrantyEnd
+            };
+            asset.assignment = asset.assignment || {};
+            asset.assignment.assignees = value.assignedUser ? [{ id: value.assignedUser.toLowerCase(), display: value.assignedUser, assignedAt: Date.now(), source: 'manual' }] : [];
+            asset.assignment.mode = value.assignedUser ? 'single' : 'unassigned';
+            asset.assignment.initialized = true;
+            asset.assignment.pending = [];
+            asset.updatedAt = Date.now();
+            model.addHistory(asset, 'peripheral.updated', session.user._id, model.describeChanges(before, model.editableFields(asset)), asset.updatedAt);
+            await dbSetAsset(asset);
+            return assetResponse(asset, session);
+        }
+        if (isManualWorkstation(asset)) {
+            const currentUser = asset.assignment && asset.assignment.assignees && asset.assignment.assignees[0];
+            const hardware = asset.manualHardware || {};
+            const row = {
+                name: changes.name !== undefined ? changes.name : asset.name,
+                assetTag: changes.assetTag !== undefined ? changes.assetTag : asset.manual && asset.manual.assetTag,
+                serial: changes.serial !== undefined ? changes.serial : asset.identity && asset.identity.serial,
+                uuid: changes.uuid !== undefined ? changes.uuid : asset.identity && asset.identity.uuid,
+                manufacturer: changes.manufacturer !== undefined ? changes.manufacturer : hardware.manufacturer,
+                model: changes.model !== undefined ? changes.model : hardware.model,
+                osName: changes.osName !== undefined ? changes.osName : hardware.osName,
+                assignedUser: changes.assignedUser !== undefined ? changes.assignedUser : currentUser && (currentUser.display || currentUser.id),
+                status: changes.status !== undefined ? changes.status : asset.status,
+                location: changes.location !== undefined ? changes.location : asset.manual && asset.manual.location,
+                purchaseDate: changes.purchaseDate !== undefined ? changes.purchaseDate : asset.manual && asset.manual.purchaseDate,
+                warrantyEnd: changes.warrantyEnd !== undefined ? changes.warrantyEnd : asset.manual && asset.manual.warrantyEnd,
+                notes: changes.notes !== undefined ? changes.notes : asset.manual && asset.manual.notes
+            };
+            const assets = await dbAll('inventoryasset', domain);
+            const prepared = prepareManualWorkstation(row, assets, asset, session.user);
+            if (prepared.errors.length > 0) throw new Error(prepared.errors.join(' '));
+            if (manualWorkstationUnchanged(asset, prepared.value)) {
+                return Object.assign(await assetResponse(asset, session), { unchanged: true });
+            }
+            applyManualWorkstation(asset, prepared.value, session.user._id, Date.now());
+            await dbSetAsset(asset);
+            const currentAssets = assets.filter((item) => item._id !== asset._id).concat([asset]);
+            await reconcileCrossSourceDuplicates(domain, currentAssets, session.user._id, asset.updatedAt);
+            return assetResponse(asset, session);
+        }
+        let nextStatus = asset.status;
+        if (changes.status !== undefined) {
+            if (!model.LIFECYCLE_STATES.includes(changes.status)) throw new Error('Invalid lifecycle state.');
+            if (changes.status === 'Assigned' && !(asset.assignment && Array.isArray(asset.assignment.assignees) && asset.assignment.assignees.length > 0)) throw new Error('Assign a user before setting the status to Assigned.');
+            nextStatus = changes.status;
+        }
+        const nextManual = Object.assign({}, asset.manual || {});
+        const limits = { assetTag: 128, location: 256, notes: 4000 };
+        for (const field of Object.keys(limits)) {
+            if (changes[field] !== undefined) nextManual[field] = model.text(changes[field], limits[field]);
+        }
+        for (const field of ['purchaseDate', 'warrantyEnd']) {
+            if (changes[field] === undefined) continue;
+            const rawDate = model.text(changes[field], 32);
+            const normalizedDate = model.normalizeDate(rawDate);
+            if (rawDate && !normalizedDate) throw new Error(`${field === 'purchaseDate' ? 'Purchase date' : 'Warranty end'} must be YYYY-MM-DD or DD/MM/YYYY.`);
+            nextManual[field] = normalizedDate;
+        }
+        const manualChanged = Object.keys(limits).concat(['purchaseDate', 'warrantyEnd']).some((field) => model.text(asset.manual && asset.manual[field], field === 'notes' ? 4000 : 256) !== model.text(nextManual[field], field === 'notes' ? 4000 : 256));
+        if (nextStatus === asset.status && !manualChanged) {
+            return Object.assign(await assetResponse(asset, session), { unchanged: true });
+        }
+        asset.status = nextStatus;
+        asset.manual = nextManual;
+        asset.type = 'inventoryasset';
+        asset.updatedAt = Date.now();
+        model.addHistory(asset, previousStatus !== asset.status ? 'lifecycle.changed' : 'asset.updated', session.user._id, model.describeChanges(before, model.editableFields(asset)), asset.updatedAt);
+        await dbSetAsset(asset);
+        return assetResponse(asset, session);
+    }
+
+    // Null when the date is the same or the device is not in repair.
+    async function updateRepairDate(saved, day, timeZone, session) {
+        const asset = await dbGet(saved._id);
+        if (!asset || asset.status !== 'In Repair') return null;
+        const now = Date.now(), previousStart = email.repairStart(asset), change = email.setRepairDate(asset, day, now, timeZone);
+        if (!change) return null;
+        asset.type = 'inventoryasset';
+        asset.updatedAt = now;
+        model.addHistory(asset, 'repair.date-changed', session.user._id, change, now);
+        await dbSetAsset(asset);
+        // It is still the same repair, so an email that was sent is not repeated.
+        const state = await emailState(asset.domain), entry = Object.hasOwn(state.sent, asset._id) ? state.sent[asset._id] : null;
+        if (entry && entry.since === previousStart) {
+            entry.since = email.repairStart(asset);
+            await saveEmailState(asset.domain, state);
+        }
+        return assetResponse(asset, session);
+    }
+
     async function handleBrowserAction(command, session) {
         const action = model.text(command.pluginaction, 64);
         const domain = session.domain.id;
@@ -1652,114 +1782,10 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
             return withQueue(`domain:${domain}`, async () => {
                 const asset = await requireAsset(command, session, 'can_manage');
                 const changes = command.changes && typeof command.changes === 'object' ? command.changes : {};
-                const previousStatus = asset.status, before = model.editableFields(asset);
-                if (isPeripheral(asset)) {
-                    const currentUser = asset.assignment && asset.assignment.assignees && asset.assignment.assignees[0];
-                    const row = {
-                        peripheralType: changes.peripheralType !== undefined ? changes.peripheralType : asset.peripheral && asset.peripheral.type,
-                        name: changes.name !== undefined ? changes.name : asset.name,
-                        assetTag: changes.assetTag !== undefined ? changes.assetTag : asset.manual && asset.manual.assetTag,
-                        serial: changes.serial !== undefined ? changes.serial : asset.identity && asset.identity.serial,
-                        manufacturer: changes.manufacturer !== undefined ? changes.manufacturer : asset.peripheral && asset.peripheral.manufacturer,
-                        model: changes.model !== undefined ? changes.model : asset.peripheral && asset.peripheral.model,
-                        assignedUser: changes.assignedUser !== undefined ? changes.assignedUser : currentUser && (currentUser.display || currentUser.id),
-                        linkedWorkstation: changes.linkedWorkstation !== undefined ? changes.linkedWorkstation : asset.links && asset.links.workstationAssetId,
-                        status: changes.status !== undefined ? changes.status : asset.status,
-                        location: changes.location !== undefined ? changes.location : asset.manual && asset.manual.location,
-                        purchaseDate: changes.purchaseDate !== undefined ? changes.purchaseDate : asset.manual && asset.manual.purchaseDate,
-                        warrantyEnd: changes.warrantyEnd !== undefined ? changes.warrantyEnd : asset.manual && asset.manual.warrantyEnd,
-                        notes: changes.notes !== undefined ? changes.notes : asset.manual && asset.manual.notes
-                    };
-                    const assets = await dbAll('inventoryasset', domain);
-                    const prepared = preparePeripheralRows([row], assets, asset._id, session.user)[0];
-                    if (prepared.errors.length > 0) throw new Error(prepared.errors.join(' '));
-                    const value = prepared.value;
-                    if (peripheralUnchanged(asset, value, prepared.linkedWorkstation)) {
-                        return Object.assign(await assetResponse(asset, session), { unchanged: true });
-                    }
-                    asset.name = value.name;
-                    asset.status = value.status;
-                    asset.identity = { serial: value.serial, uuid: '' };
-                    asset.peripheral = { type: value.peripheralType, manufacturer: value.manufacturer, model: value.model };
-                    asset.links = prepared.linkedWorkstation ? {
-                        workstationAssetId: prepared.linkedWorkstation._id,
-                        workstationName: prepared.linkedWorkstation.name || '',
-                        workstationNodeId: prepared.linkedWorkstation.nodeid || ''
-                    } : {};
-                    applyPeripheralScope(asset, prepared.linkedWorkstation);
-                    asset.manual = {
-                        assetTag: value.assetTag, location: value.location, notes: value.notes,
-                        purchaseDate: value.purchaseDate, warrantyEnd: value.warrantyEnd
-                    };
-                    asset.assignment = asset.assignment || {};
-                    asset.assignment.assignees = value.assignedUser ? [{ id: value.assignedUser.toLowerCase(), display: value.assignedUser, assignedAt: Date.now(), source: 'manual' }] : [];
-                    asset.assignment.mode = value.assignedUser ? 'single' : 'unassigned';
-                    asset.assignment.initialized = true;
-                    asset.assignment.pending = [];
-                    asset.updatedAt = Date.now();
-                    model.addHistory(asset, 'peripheral.updated', session.user._id, model.describeChanges(before, model.editableFields(asset)), asset.updatedAt);
-                    await dbSetAsset(asset);
-                    return assetResponse(asset, session);
-                }
-                if (isManualWorkstation(asset)) {
-                    const currentUser = asset.assignment && asset.assignment.assignees && asset.assignment.assignees[0];
-                    const hardware = asset.manualHardware || {};
-                    const row = {
-                        name: changes.name !== undefined ? changes.name : asset.name,
-                        assetTag: changes.assetTag !== undefined ? changes.assetTag : asset.manual && asset.manual.assetTag,
-                        serial: changes.serial !== undefined ? changes.serial : asset.identity && asset.identity.serial,
-                        uuid: changes.uuid !== undefined ? changes.uuid : asset.identity && asset.identity.uuid,
-                        manufacturer: changes.manufacturer !== undefined ? changes.manufacturer : hardware.manufacturer,
-                        model: changes.model !== undefined ? changes.model : hardware.model,
-                        osName: changes.osName !== undefined ? changes.osName : hardware.osName,
-                        assignedUser: changes.assignedUser !== undefined ? changes.assignedUser : currentUser && (currentUser.display || currentUser.id),
-                        status: changes.status !== undefined ? changes.status : asset.status,
-                        location: changes.location !== undefined ? changes.location : asset.manual && asset.manual.location,
-                        purchaseDate: changes.purchaseDate !== undefined ? changes.purchaseDate : asset.manual && asset.manual.purchaseDate,
-                        warrantyEnd: changes.warrantyEnd !== undefined ? changes.warrantyEnd : asset.manual && asset.manual.warrantyEnd,
-                        notes: changes.notes !== undefined ? changes.notes : asset.manual && asset.manual.notes
-                    };
-                    const assets = await dbAll('inventoryasset', domain);
-                    const prepared = prepareManualWorkstation(row, assets, asset, session.user);
-                    if (prepared.errors.length > 0) throw new Error(prepared.errors.join(' '));
-                    if (manualWorkstationUnchanged(asset, prepared.value)) {
-                        return Object.assign(await assetResponse(asset, session), { unchanged: true });
-                    }
-                    applyManualWorkstation(asset, prepared.value, session.user._id, Date.now());
-                    await dbSetAsset(asset);
-                    const currentAssets = assets.filter((item) => item._id !== asset._id).concat([asset]);
-                    await reconcileCrossSourceDuplicates(domain, currentAssets, session.user._id, asset.updatedAt);
-                    return assetResponse(asset, session);
-                }
-                let nextStatus = asset.status;
-                if (changes.status !== undefined) {
-                    if (!model.LIFECYCLE_STATES.includes(changes.status)) throw new Error('Invalid lifecycle state.');
-                    if (changes.status === 'Assigned' && !(asset.assignment && Array.isArray(asset.assignment.assignees) && asset.assignment.assignees.length > 0)) throw new Error('Assign a user before setting the status to Assigned.');
-                    nextStatus = changes.status;
-                }
-                const nextManual = Object.assign({}, asset.manual || {});
-                const limits = { assetTag: 128, location: 256, notes: 4000 };
-                for (const field of Object.keys(limits)) {
-                    if (changes[field] !== undefined) nextManual[field] = model.text(changes[field], limits[field]);
-                }
-                for (const field of ['purchaseDate', 'warrantyEnd']) {
-                    if (changes[field] === undefined) continue;
-                    const rawDate = model.text(changes[field], 32);
-                    const normalizedDate = model.normalizeDate(rawDate);
-                    if (rawDate && !normalizedDate) throw new Error(`${field === 'purchaseDate' ? 'Purchase date' : 'Warranty end'} must be YYYY-MM-DD or DD/MM/YYYY.`);
-                    nextManual[field] = normalizedDate;
-                }
-                const manualChanged = Object.keys(limits).concat(['purchaseDate', 'warrantyEnd']).some((field) => model.text(asset.manual && asset.manual[field], field === 'notes' ? 4000 : 256) !== model.text(nextManual[field], field === 'notes' ? 4000 : 256));
-                if (nextStatus === asset.status && !manualChanged) {
-                    return Object.assign(await assetResponse(asset, session), { unchanged: true });
-                }
-                asset.status = nextStatus;
-                asset.manual = nextManual;
-                asset.type = 'inventoryasset';
-                asset.updatedAt = Date.now();
-                model.addHistory(asset, previousStatus !== asset.status ? 'lifecycle.changed' : 'asset.updated', session.user._id, model.describeChanges(before, model.editableFields(asset)), asset.updatedAt);
-                await dbSetAsset(asset);
-                return assetResponse(asset, session);
+                const timeZone = email.validZone(command.timeZone) ? command.timeZone : 'UTC';
+                const repairDay = changes.repairDate === undefined ? null : email.checkRepairDate(model.normalizeDate(changes.repairDate), Date.now(), timeZone);
+                const response = await updateFields(asset, changes, session, domain);
+                return repairDay ? await updateRepairDate(asset, repairDay, timeZone, session) || response : response;
             });
         }
 

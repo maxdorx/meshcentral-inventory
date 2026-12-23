@@ -92,7 +92,7 @@ The **Email** tab needs **Manage inventory** and a mail server in MeshCentral's 
 - **Also check peripherals**: includes peripherals in the first email and the escalation. It is off by default.
 - **Send email**: select devices on the **Workstations** or **Peripherals** tab to send them as a list to any address.
 
-The days start when the status changed to **In Repair**. If the history does not contain that date, they start at the first check. The first emails can include devices from all device groups. Sent emails are kept as long as the audit log.
+The days start when the status changed to **In Repair**. If the history does not contain that date, they start at the first check. To correct the date, open the device and edit **In repair since**. The next check uses the new date, and an email that was already sent is not sent again. The first emails can include devices from all device groups. Sent emails are kept as long as the audit log.
 
 ## Requirements
 
