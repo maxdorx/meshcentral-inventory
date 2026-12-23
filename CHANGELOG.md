@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.5.1 - 2026-12-23
+
+- Fixed: workstations that were already in repair before the upgrade to 1.5.0 could show the day of the upgrade as the start of the repair, so their emails came too late. The date now comes from the history of the workstation, also for records saved by older versions.
+
 ## 1.5.0 - 2026-12-23
 
 - New **Email** tab: Inventory can send an email when a workstation has been in repair for a number of days that you choose. You set the time and the To and CC addresses. Workstations that reach the limit on the same day are in one email.

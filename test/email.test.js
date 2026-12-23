@@ -154,3 +154,16 @@ test('days are calendar days in the time zone of the settings', () => {
     assert.throws(() => email.normalizeConfig({ ...CONFIG, to: '' }), /at least one address/); assert.throws(() => email.normalizeConfig({ ...CONFIG, days: 0 }), /1 to 365/); assert.throws(() => email.normalizeConfig({ ...CONFIG, time: '25:00' }), /time to send/);
     assert.equal(email.savedConfig({ days: 'x' }).enabled, false);
 });
+
+test('repair start is read from older history entries and corrects a later saved time', () => {
+    const DAY = 86400000, entry = (at, details, action) => ({ at, action: action || 'lifecycle.changed', details });
+    const start = (history, repairSince) => email.repairStart({ status: 'In Repair', history, repairSince });
+    assert.equal(start([entry(DAY, 'Assigned \u2192 In Repair')]), DAY);
+    assert.equal(start([entry(DAY, 'Available \u2192 In Repair'), entry(2 * DAY, 'Updated manual inventory fields', 'asset.updated')], 9 * DAY), DAY);
+    assert.equal(start([entry(DAY, 'Status: Assigned \u2192 In Repair; Office: A \u2192 B')], 9 * DAY), DAY);
+    // The saved time stays when it belongs to the same change or to a later repair.
+    assert.equal(start([entry(DAY, 'Status: Assigned \u2192 In Repair')], DAY + 50), DAY + 50);
+    assert.equal(start([entry(DAY, 'Assigned \u2192 In Repair'), entry(2 * DAY, 'In Repair \u2192 Available')], 9 * DAY), 9 * DAY);
+    // Text in other fields is not a status change.
+    assert.equal(start([entry(DAY, 'Office: Store \u2192 In Repair', 'workstation.updated')], 9 * DAY), 9 * DAY);
+});
