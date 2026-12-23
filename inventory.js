@@ -1440,13 +1440,15 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
             const assets = await withQueue(`domain:${domain}`, async () => {
                 const all = await dbAll('inventoryasset', domain);
                 // Records without a known repair date are counted from now.
-                for (const asset of email.repairAssets(all)) if (!asset.repairSince) await dbSetAsset(asset);
+                for (const asset of email.repairAssets(all, true)) if (!asset.repairSince) await dbSetAsset(asset);
                 return all;
             });
             const due = email.dueAssets(assets, config, state.sent, now), rows = (list) => list.map((asset) => email.deviceRow(asset, now, config.timeZone));
-            // Forget devices that are no longer in this repair.
+            // Forget devices that are no longer in this repair. Peripherals are
+            // kept when they are switched off, so switching them on again does
+            // not repeat an email.
             const kept = {};
-            for (const asset of email.repairAssets(assets)) { const entry = email.sentFor(asset, state.sent); if (entry) kept[asset._id] = entry; }
+            for (const asset of email.repairAssets(assets, true)) { const entry = email.sentFor(asset, state.sent); if (entry) kept[asset._id] = entry; }
             state.sent = kept;
             const errors = [];
             if (due.first.length) {
@@ -1497,7 +1499,7 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
                 const local = email.localTime(now, next.timeZone), [hour, minute] = next.time.split(':').map(Number);
                 Object.assign(state, { retryAt: 0, error: '', failedDay: '' });
                 if (local.minutes >= hour * 60 + minute) state.lastDay = local.day;
-                else if (!previous.email.enabled || previous.email.time !== next.time) state.lastDay = '';
+                else if (!previous.email.enabled || previous.email.time !== next.time || previous.email.timeZone !== next.timeZone) state.lastDay = '';
                 await saveEmailState(domain, state);
             });
             return overview(next, true);
@@ -1524,14 +1526,14 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
             return { kind: 'email-tested', to: audience.to.concat(audience.cc), rejected };
         }
 
-        // email-compose shows the email about the selected workstations, email-send sends it.
+        // email-compose shows the email about the selected devices, email-send sends it.
         const ids = [...new Set(Array.isArray(command.assetIds) ? command.assetIds.filter((id) => typeof id === 'string' && id.length <= 512) : [])];
-        if (!ids.length) throw new Error('Select at least one workstation.');
-        if (ids.length > email.MAX_DEVICES) throw new Error(`Select up to ${email.MAX_DEVICES} workstations for one email.`);
+        if (!ids.length) throw new Error('Select at least one device.');
+        if (ids.length > email.MAX_DEVICES) throw new Error(`Select up to ${email.MAX_DEVICES} devices for one email.`);
         const timeZone = email.savedConfig({ days: 1, time: '09:00', escalateDays: 1, timeZone: command.timeZone }).timeZone;
         const wanted = new Set(ids), live = await liveContextForUser(domain, session.user);
-        const assets = (await dbAll('inventoryasset', domain)).filter((asset) => wanted.has(asset._id) && isWorkstation(asset) && visibleToUser(asset, session.user, live.accessibleMeshIds));
-        if (assets.length !== ids.length) throw new Error('Some of the selected workstations no longer exist. Refresh the page and select them again.');
+        const assets = (await dbAll('inventoryasset', domain)).filter((asset) => wanted.has(asset._id) && visibleToUser(asset, session.user, live.accessibleMeshIds));
+        if (assets.length !== ids.length) throw new Error('Some of the selected devices no longer exist. Refresh the page and select them again.');
         const rows = assets.map((asset) => email.deviceRow(asset, now, timeZone)).sort((a, b) => (b.days || 0) - (a.days || 0) || a.name.localeCompare(b.name));
         const message = email.manualMessage(rows, { subject: command.subject, note: command.note, sender: session.user.realname || session.user.name || session.user._id, now, timeZone });
         if (action === 'email-compose') return preview(message, { to: [], cc: [] });

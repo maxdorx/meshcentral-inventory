@@ -58,7 +58,7 @@ Inventory and lifecycle management for MeshCentral workstations and peripherals.
 - Detects missing, stale, duplicate, and conflicting records and lists them under **Needs review**, with the actions to resolve them in the list.
 - Deletes older MeshCentral records of the same computer with one button. Online records are never deleted.
 - Keeps a central audit log of manual and automatic changes, including deleted records, with search, filters and CSV export.
-- Emails workstations that stay in repair too long, with an escalation to other people, and sends a list of selected workstations by email.
+- Emails workstations, and peripherals if you turn that on, that stay in repair too long, with an escalation to other people. Also sends a list of selected workstations or peripherals by email.
 - Exports workstations and peripherals to CSV and imports peripherals from CSV.
 - Downloads and restores a full, validated Inventory backup.
 - Matches MeshCentral's classic or modern UI, including the selected theme and night mode.
@@ -87,11 +87,12 @@ Workstations with the status **Retired** get no review warnings. The warnings re
 
 The **Email** tab needs **Manage inventory** and a mail server in MeshCentral's `config.json`. Repair emails are off until you turn them on.
 
-- **First email**: sent once for each workstation, when it has had the status **In Repair** for the number of days you set. Inventory checks once a day at the time you choose.
-- **Escalation**: sent the number of days you set after the first email if the workstation is still in repair. It can repeat until the status changes.
-- **Send email**: select workstations on the **Workstations** tab to send them as a list to any address.
+- **First email**: sent once for each device, when it has had the status **In Repair** for the number of days you set. Inventory checks once a day at the time and in the time zone you choose.
+- **Escalation**: sent the number of days you set after the first email if the device is still in repair. It can repeat until the status changes.
+- **Also check peripherals**: includes peripherals in the first email and the escalation. It is off by default.
+- **Send email**: select devices on the **Workstations** or **Peripherals** tab to send them as a list to any address.
 
-The days start when the status changed to **In Repair**. If the history does not contain that date, they start at the first check. The first emails can include workstations from all device groups. Sent emails are kept as long as the audit log.
+The days start when the status changed to **In Repair**. If the history does not contain that date, they start at the first check. The first emails can include devices from all device groups. Sent emails are kept as long as the audit log.
 
 ## Requirements
 

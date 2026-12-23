@@ -167,3 +167,57 @@ test('repair start is read from older history entries and corrects a later saved
     // Text in other fields is not a status change.
     assert.equal(start([entry(DAY, 'Office: Store \u2192 In Repair', 'workstation.updated')], 9 * DAY), 9 * DAY);
 });
+
+const peripheral = (id, since, extra) => repair(id, since, { assetKind: 'peripheral', peripheral: { type: 'Monitor', manufacturer: 'Dell', model: 'P2422H' }, ...extra });
+
+test('peripherals are only in the repair emails when they are switched on', async () => {
+    const s = await server([repair('A', START), peripheral('SCREEN', START)]), at = (day) => { s.now = START + day * DAY + 3600000; return s.tick(); };
+    try {
+        assert.equal(email.savedConfig({ ...CONFIG }).peripherals, false);
+        await s.ask('email-save', { config: CONFIG });
+        await at(5);
+        assert.equal(s.mails.length, 1);
+        assert.doesNotMatch(s.mails[0].text, /SCREEN|Type:/);
+        assert.equal((await s.ask('email-save', { config: { ...CONFIG, peripherals: true } })).result.config.peripherals, true);
+        assert.ok((await s.audit()).some((entry) => /Peripherals included: off \u2192 on/.test(entry.details)));
+        await at(6);
+        assert.equal(s.mails.length, 2);
+        assert.match(s.mails[1].text, /Name: SCREEN\nType: Monitor\nSerial number: SN-SCREEN\nModel: Dell P2422H/);
+        assert.doesNotMatch(s.mails[1].text, /Name: A\n/);
+        // Off and on again does not repeat the first email. The escalation follows its own days.
+        await s.ask('email-save', { config: CONFIG }); await at(7);
+        await s.ask('email-save', { config: { ...CONFIG, peripherals: true } }); await at(8);
+        assert.equal(s.mails.length, 2);
+        await at(10); await at(11);
+        assert.deepEqual(s.mails.slice(2).map((mail) => /SCREEN/.test(mail.text)), [false, true]);
+    } finally { s.restore(); }
+});
+
+test('an email about selected devices can have peripherals', async () => {
+    const s = await server([repair('A', START), peripheral('SCREEN', START, { status: 'Available', repairSince: undefined })]);
+    try {
+        const sent = await s.ask('email-send', { assetIds: ['inventoryasset//A', 'inventoryasset//SCREEN'], to: 'it@example.com', cc: '', timeZone: 'UTC' });
+        assert.equal(sent.ok, true);
+        assert.match(s.mails[0].text, /Name: A\nType: Workstation/);
+        assert.match(s.mails[0].text, /Name: SCREEN\nType: Monitor/);
+        await s.ask('email-send', { assetIds: ['inventoryasset//A'], to: 'it@example.com', cc: '', timeZone: 'UTC' });
+        assert.doesNotMatch(s.mails[1].text, /Type:/);
+    } finally { s.restore(); }
+    assert.equal(email.repairStart({ status: 'In Repair', history: [{ at: 7, action: 'peripheral.created', details: '' }] }), 7);
+});
+
+test('the time to send follows the selected time zone', async () => {
+    const s = await server([repair('A', START)]);
+    try {
+        await s.ask('email-save', { config: { ...CONFIG, timeZone: 'Asia/Dubai' } });
+        s.now = Date.parse('2026-12-19T04:59:00Z'); await s.tick();
+        assert.equal(s.mails.length, 0);
+        // A later zone moves the time, and the change is in the audit log.
+        assert.equal((await s.ask('email-save', { config: { ...CONFIG, timeZone: 'UTC' } })).ok, true);
+        assert.ok((await s.audit()).some((entry) => /Time zone: Asia\/Dubai \u2192 UTC/.test(entry.details)));
+        s.now = Date.parse('2026-12-19T05:01:00Z'); await s.tick();
+        assert.equal(s.mails.length, 0);
+        s.now = Date.parse('2026-12-19T09:00:00Z'); await s.tick();
+        assert.equal(s.mails.length, 1);
+    } finally { s.restore(); }
+});

@@ -205,6 +205,8 @@ window.hostPage = (function () {
         .inv-link { border: 0; padding: 0; background: none; color: inherit; font: inherit; text-decoration: underline; cursor: pointer; }
         #emailModal .inv-modal-footer { align-items: center; }
         #emailError { margin-right: auto; }
+        .inv-time { display: flex; gap: 6px; }
+        .inv-time > * { flex: 1 1 0; min-width: 0; }
         .inv-import-summary { margin-bottom: 10px; font-weight: bold; }
         .inv-preview-wrap { max-height: 360px; overflow: auto; }
         @media (max-width: 1100px) {
@@ -357,16 +359,17 @@ window.hostPage = (function () {
         <section class="inv-settings-panel" id="emailPage">
             <h3>Repair emails</h3>
             <p class="inv-review inv-hidden" id="emailWarning"></p>
-            <label class="inv-email-check"><input id="emailEnabled" type="checkbox"> Send an email when a workstation stays in repair too long</label>
+            <label class="inv-email-check"><input id="emailEnabled" type="checkbox"> Send an email when a device stays in repair too long</label>
+            <label class="inv-email-check"><input id="emailPeripherals" type="checkbox"> Also check peripherals</label>
             <div class="inv-form-grid">
                 <div class="inv-field"><label for="emailDays">Send after this many days in repair</label><input class="inv-input" id="emailDays" type="number" min="1" max="365" step="1"></div>
-                <div class="inv-field"><label for="emailTime">Time to send</label><input class="inv-input" id="emailTime" type="time"></div>
+                <div class="inv-field"><label for="emailTime">Time to send</label><div class="inv-time"><input class="inv-input" id="emailTime" type="time"><select class="inv-select" id="emailZone" aria-label="Time zone"></select></div></div>
                 <div class="inv-field"><label for="emailTo">To</label><input class="inv-input" id="emailTo" type="text" autocomplete="off"></div>
                 <div class="inv-field"><label for="emailCc">CC (optional)</label><input class="inv-input" id="emailCc" type="text" autocomplete="off"></div>
             </div>
-            <p class="inv-muted">Separate addresses with a comma. Each workstation is in this email once. Workstations that reach the limit on the same day are in one email.</p>
+            <p class="inv-muted">Separate addresses with a comma. Each device is in this email once. Devices that reach the limit on the same day are in one email.</p>
             <h3>Escalation</h3>
-            <label class="inv-email-check"><input id="emailEscalate" type="checkbox"> Send another email if the workstation is still in repair</label>
+            <label class="inv-email-check"><input id="emailEscalate" type="checkbox"> Send another email if the device is still in repair</label>
             <div class="inv-form-grid">
                 <div class="inv-field"><label for="emailEscalateDays">Days after the first email</label><input class="inv-input" id="emailEscalateDays" type="number" min="1" max="365" step="1"></div>
                 <div class="inv-field"><label for="emailEscalateTo">Also send to (optional)</label><input class="inv-input" id="emailEscalateTo" type="text" autocomplete="off"></div>
@@ -860,7 +863,7 @@ window.hostPage = (function () {
             if (!window.confirm('Discard your unsaved changes?')) return;
             fillEmail();
         }
-        if (nextTab !== 'workstations') state.checked = {};
+        if (nextTab !== state.activeTab) state.checked = {};
         if (!state.selected) state.returnToAudit = false;
         if (state.activeTab !== nextTab) byId('recordFilter').value = 'active';
         state.activeTab = nextTab;
@@ -888,7 +891,7 @@ window.hostPage = (function () {
         var peripherals = state.activeTab === 'peripherals';
         byId('rescanButton').classList.toggle('inv-hidden', auditing || settings || mailing || peripherals || !(can('can_sync') || can('can_manage')));
         byId('addWorkstationButton').classList.toggle('inv-hidden', auditing || settings || mailing || peripherals || !can('can_manage') || !state.capabilities.canCreateManualWorkstation);
-        byId('sendEmailButton').classList.toggle('inv-hidden', nextTab !== 'workstations' || boot.mode === 'device' || !can('can_manage'));
+        byId('sendEmailButton').classList.toggle('inv-hidden', (nextTab !== 'workstations' && !peripherals) || boot.mode === 'device' || !can('can_manage'));
         byId('templateButton').classList.toggle('inv-hidden', !peripherals || !can('can_manage'));
         byId('importButton').classList.toggle('inv-hidden', !peripherals || !can('can_manage'));
         byId('addPeripheralButton').classList.toggle('inv-hidden', !peripherals || !can('can_manage'));
@@ -1028,7 +1031,7 @@ window.hostPage = (function () {
         var shown = Boolean(host && host.setInventorySubMenu && host.setInventorySubMenu([{ id: 'workstations', label: 'Workstations' }, { id: 'peripherals', label: 'Peripherals' }].concat(can('can_manage') ? [{ id: 'audit', label: 'Audit log' }, { id: 'email', label: 'Email' }, { id: 'settings', label: 'Settings' }] : []), state.activeTab));
         byId('inventoryTabs').classList.toggle('inv-hidden', shown || boot.mode === 'device');
         // With the tabs in MeshCentral's sub-menu, the row keeps a one-line description beside the buttons, as in ScriptTask.
-        byId('inventorySubtitle').textContent = state.activeTab === 'settings' ? 'Inactive devices, ignored accounts, audit log and backup.' : state.activeTab === 'email' ? 'Emails about workstations in repair.' : state.activeTab === 'audit' ? 'All changes to Inventory, including deleted records.' : state.activeTab === 'peripherals' ? 'Peripherals assigned to people and workstations.' : 'Workstations from MeshCentral agents and manual records.';
+        byId('inventorySubtitle').textContent = state.activeTab === 'settings' ? 'Inactive devices, ignored accounts, audit log and backup.' : state.activeTab === 'email' ? 'Emails about devices in repair.' : state.activeTab === 'audit' ? 'All changes to Inventory, including deleted records.' : state.activeTab === 'peripherals' ? 'Peripherals assigned to people and workstations.' : 'Workstations from MeshCentral agents and manual records.';
         byId('inventorySubtitle').classList.toggle('inv-hidden', !shown);
     }
     function syncHostDetail() {
@@ -1224,9 +1227,9 @@ window.hostPage = (function () {
         return state.activeTab === 'workstations' && (state.cardFilter === 'review' || byId('reviewFilter').value === 'review');
     }
     function reviewSelecting() { return can('can_manage') && reviewListed(); }
-    // Workstations are selected to email them or to mark them as reviewed.
-    function canSelect() { return can('can_manage') && state.activeTab === 'workstations'; }
-    function selectedAssets() { return state.assets.filter(function (asset) { return state.checked[asset.id] && !isPeripheral(asset); }); }
+    // Devices are selected to email them, workstations also to mark them as reviewed.
+    function canSelect() { return can('can_manage') && (state.activeTab === 'workstations' || state.activeTab === 'peripherals'); }
+    function selectedAssets() { return state.assets.filter(function (asset) { return state.checked[asset.id] && isPeripheral(asset) === (state.activeTab === 'peripherals'); }); }
     // The reasons Mark as reviewed clears, or null when there are none.
     function clearableReasons(asset) {
         var items = reviewItems(asset).filter(function (item) { return item.clearable; });
@@ -1263,7 +1266,7 @@ window.hostPage = (function () {
         byId('selectAllButton').classList.toggle('inv-hidden', !selected || !more);
         byId('sendEmailButton').textContent = 'Send email' + (selected ? ' (' + selected + ')' : '');
         byId('sendEmailButton').disabled = !selected || !state.capabilities.canEmail;
-        byId('sendEmailButton').title = !state.capabilities.canEmail ? 'No mail server is set up in MeshCentral.' : selected ? '' : 'Select one or more workstations first.';
+        byId('sendEmailButton').title = !state.capabilities.canEmail ? 'No mail server is set up in MeshCentral.' : selected ? '' : 'Select one or more ' + (state.activeTab === 'peripherals' ? 'peripherals' : 'workstations') + ' first.';
     }
     function lastSeenText(time) {
         if (!time) return 'Last seen unknown';
@@ -1414,11 +1417,13 @@ window.hostPage = (function () {
                 row.appendChild(peripheralCell);
                 var peripheralStatus = document.createElement('td');
                 peripheralStatus.appendChild(node('span', 'inv-badge ' + statusClass(asset.status), asset.status));
+                addRepairDate(peripheralStatus, asset);
                 row.appendChild(peripheralStatus);
                 row.appendChild(textCell(assignmentText(asset)));
                 row.appendChild(node('td', 'inv-mono', value(asset.manual && asset.manual.assetTag, '—')));
                 row.appendChild(textCell(value(asset.links && asset.links.workstationName, '—')));
                 row.appendChild(textCell(value(asset.manual && asset.manual.location, '—')));
+                if (selecting) row.insertBefore(checkCell('td', 'Select ' + value(asset.name, 'unnamed peripheral'), [asset]), row.firstChild);
                 body.appendChild(row);
                 return;
             }
@@ -1432,7 +1437,7 @@ window.hostPage = (function () {
 
             var statusCell = document.createElement('td');
             statusCell.appendChild(node('span', 'inv-badge ' + statusClass(asset.status), asset.status));
-            if (asset.status === 'In Repair' && asset.repairSince) statusCell.appendChild(node('div', 'inv-muted', 'Since ' + new Date(asset.repairSince).toLocaleDateString() + ' (' + dayText(repairDays(asset)) + ')'));
+            addRepairDate(statusCell, asset);
             row.appendChild(statusCell);
             row.appendChild(textCell(assignmentText(asset)));
             row.appendChild(textCell(value(asset.manual && asset.manual.location, '—')));
@@ -2165,11 +2170,27 @@ window.hostPage = (function () {
         var from = new Date(asset.repairSince), to = new Date();
         return Math.max(0, Math.round((Date.UTC(to.getFullYear(), to.getMonth(), to.getDate()) - Date.UTC(from.getFullYear(), from.getMonth(), from.getDate())) / 86400000));
     }
+    function addRepairDate(cell, asset) {
+        if (asset.status === 'In Repair' && asset.repairSince) cell.appendChild(node('div', 'inv-muted', 'Since ' + new Date(asset.repairSince).toLocaleDateString() + ' (' + dayText(repairDays(asset)) + ')'));
+    }
     function timeZone() { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'; } catch (error) { return 'UTC'; } }
+    // The saved time zone stays when someone in another one saves the page.
+    function fillZones(zone) {
+        var list = byId('emailZone'), zones = [];
+        try { zones = Intl.supportedValuesOf('timeZone'); } catch (error) { /* Older browsers have no list. */ }
+        [timeZone(), 'UTC', zone].forEach(function (name) { if (zones.indexOf(name) < 0) zones.push(name); });
+        clear(list);
+        zones.sort().forEach(function (name) {
+            var option = node('option', '', name.replace(/_/g, ' '));
+            option.value = name;
+            list.appendChild(option);
+        });
+        list.value = zone;
+    }
     function emailForm() {
         return {
-            enabled: byId('emailEnabled').checked, days: Number(byId('emailDays').value), time: byId('emailTime').value, to: byId('emailTo').value.trim(), cc: byId('emailCc').value.trim(),
-            escalate: byId('emailEscalate').checked, escalateDays: Number(byId('emailEscalateDays').value), escalateTo: byId('emailEscalateTo').value.trim(), repeat: byId('emailRepeat').checked, timeZone: timeZone()
+            enabled: byId('emailEnabled').checked, days: Number(byId('emailDays').value), time: byId('emailTime').value, to: byId('emailTo').value.trim(), cc: byId('emailCc').value.trim(), peripherals: byId('emailPeripherals').checked,
+            escalate: byId('emailEscalate').checked, escalateDays: Number(byId('emailEscalateDays').value), escalateTo: byId('emailEscalateTo').value.trim(), repeat: byId('emailRepeat').checked, timeZone: byId('emailZone').value
         };
     }
     function fillEmail() {
@@ -2178,8 +2199,10 @@ window.hostPage = (function () {
         byId('emailEnabled').checked = config.enabled;
         byId('emailDays').value = config.days;
         byId('emailTime').value = config.time;
+        fillZones(config.to.length ? config.timeZone : timeZone());
         byId('emailTo').value = config.to.join(', ');
         byId('emailCc').value = config.cc.join(', ');
+        byId('emailPeripherals').checked = config.peripherals;
         byId('emailEscalate').checked = config.escalate;
         byId('emailEscalateDays').value = config.escalateDays;
         byId('emailEscalateTo').value = config.escalateTo.join(', ');
@@ -2191,13 +2214,13 @@ window.hostPage = (function () {
         if (!state.email) return;
         var form = emailForm(), on = form.enabled, escalate = on && form.escalate, ready = state.email.ready;
         state.emailDirty = JSON.stringify(form) !== state.emailBaseline;
-        ['emailDays', 'emailTime', 'emailTo', 'emailCc', 'emailEscalate'].forEach(function (id) { byId(id).disabled = !on; });
+        ['emailDays', 'emailTime', 'emailZone', 'emailTo', 'emailCc', 'emailPeripherals', 'emailEscalate'].forEach(function (id) { byId(id).disabled = !on; });
         ['emailEscalateDays', 'emailEscalateTo', 'emailRepeat', 'emailExampleEscalation'].forEach(function (id) { byId(id).disabled = !escalate; });
         byId('emailExampleFirst').disabled = !on;
         byId('emailTest').disabled = !on || !ready;
         byId('saveEmail').disabled = !state.emailDirty;
         byId('emailState').textContent = state.emailDirty ? 'You have unsaved changes.' : '';
-        byId('emailRepeatLabel').textContent = 'Repeat every ' + dayText(form.escalateDays || 1) + ' until the workstation is back';
+        byId('emailRepeatLabel').textContent = 'Repeat every ' + dayText(form.escalateDays || 1) + ' until the device is back';
         var warning = !ready ? 'No mail server is set up in MeshCentral. Add one to config.json first.' : state.email.error ? 'The last email was not sent. ' + state.email.error + ' Inventory tries again every 30 minutes.' : '';
         byId('emailWarning').textContent = warning;
         byId('emailWarning').classList.toggle('inv-hidden', !warning);
@@ -2205,10 +2228,10 @@ window.hostPage = (function () {
         if (on) {
             var waiting = state.assets.filter(function (asset) {
                 var sent = state.email.sent[asset.id];
-                return !isPeripheral(asset) && asset.recordState !== 'Archived' && asset.status === 'In Repair' && asset.repairSince && !(sent && sent.since === asset.repairSince) && repairDays(asset) >= form.days;
+                return (form.peripherals || !isPeripheral(asset)) && asset.recordState !== 'Archived' && asset.status === 'In Repair' && asset.repairSince && !(sent && sent.since === asset.repairSince) && repairDays(asset) >= form.days;
             }).length;
             text = 'First email after ' + dayText(form.days) + (escalate ? ', escalation ' + dayText(form.escalateDays) + ' later' + (form.repeat ? ', then every ' + dayText(form.escalateDays) : '') : '') + '. ' +
-                (waiting ? waiting + (waiting === 1 ? ' workstation has' : ' workstations have') + ' already reached the limit and will be in the next email.' : 'No workstation is waiting for a first email now.');
+                (waiting ? waiting + (waiting === 1 ? ' device has' : ' devices have') + ' already reached the limit and will be in the next email.' : 'No device is waiting for a first email now.');
         }
         byId('emailStatus').textContent = text;
     }
@@ -2222,7 +2245,7 @@ window.hostPage = (function () {
     }
     function composeEmail() {
         var ids = selectedAssets().map(function (asset) { return asset.id; });
-        if (ids.length) requestEmail('email-compose', { assetIds: ids, timeZone: timeZone() }, 'Send email about ' + ids.length + (ids.length === 1 ? ' workstation' : ' workstations'), ids);
+        if (ids.length) requestEmail('email-compose', { assetIds: ids, timeZone: timeZone() }, 'Send email about ' + ids.length + (state.activeTab === 'peripherals' ? ' peripheral' : ' workstation') + (ids.length === 1 ? '' : 's'), ids);
     }
     function lastRecipients() {
         try { return JSON.parse(window.localStorage.getItem('meshcentral.inventory.recipients')) || {}; } catch (error) { return {}; }

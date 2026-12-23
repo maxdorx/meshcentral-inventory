@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.6.0 - 2026-12-23
+
+- **Send email** is now also on the **Peripherals** tab, for a list of the selected peripherals.
+- Repair emails can include peripherals: turn on **Also check peripherals** in the **Email** tab. It is off by default. Peripherals follow the same days and escalation as workstations and are in the same email.
+- The **Email** tab shows the time zone of the time to send, and you can change it. It no longer changes when someone in another time zone saves the settings.
+- Emails with peripherals have a **Type** column.
+- Peripherals in repair show the date the repair started and the number of days.
+
 ## 1.5.1 - 2026-12-23
 
 - Fixed: workstations that were already in repair before the upgrade to 1.5.0 could show the day of the upgrade as the start of the repair, so their emails came too late. The date now comes from the history of the workstation, also for records saved by older versions.
