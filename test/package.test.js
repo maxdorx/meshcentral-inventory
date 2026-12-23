@@ -1898,7 +1898,7 @@ test('Inventory owns the remaining viewport without nested page scrolling', () =
     const template = fs.readFileSync(path.join(root, 'views', 'inventory.handlebars'), 'utf8');
     assert.match(server, /fitInventoryFrame\(true\)/);
     assert.match(server, /fitInventoryFrame\(false\)/);
-    assert.match(server, /window\.innerHeight - Math\.max\(0, top\)/);
+    assert.match(server, /window\.innerHeight - room - Math\.max\(0, top\)/);
     assert.match(server, /data-inventory-original-height/);
     assert.match(template, /html, body \{ height: 100%; min-height: 0; overflow: hidden; \}/);
     assert.match(template, /\.inv-table-wrap \{[\s\S]*?overflow: auto; overscroll-behavior: contain;/);
@@ -1927,6 +1927,13 @@ test('Inventory frame fitting fills the viewport and restores the shared plugin 
         };
         const plugin = require('../inventory').inventory(pluginHandler);
         pluginHandler.inventory = plugin;
+        plugin.fitInventoryFrame(true);
+        assert.equal(frame.style.height, '600px');
+        // MeshCentral's footer covers the bottom of the window in some layouts.
+        global.document = { getElementById(id) { return id === 'p43iframe' ? frame : id === 'footer' ? { getBoundingClientRect() { return { height: 54 }; } } : null; } };
+        plugin.fitInventoryFrame(true);
+        assert.equal(frame.style.height, '546px');
+        global.document = { getElementById(id) { return id === 'p43iframe' ? frame : null; } };
         plugin.fitInventoryFrame(true);
         assert.equal(frame.style.height, '600px');
         assert.equal(frame.style.maxHeight, '600px');

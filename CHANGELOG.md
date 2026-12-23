@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.5.0 - 2026-12-23
+
+- New **Email** tab: Inventory can send an email when a workstation has been in repair for a number of days that you choose. You set the time and the To and CC addresses. Workstations that reach the limit on the same day are in one email.
+- **Escalation**: a second email, also to other people such as a manager, if the workstation is still in repair after more days. It can repeat until the workstation is back.
+- **Send email** on the Workstations tab sends a list of the selected workstations to the addresses you enter, with your own subject and note and a preview.
+- Every email is saved in the audit log with its recipients and devices, and **View email** opens it again. Emails that could not be sent are listed there too.
+- Emails use the mail server that is set up in MeshCentral's `config.json`.
+- Workstations in repair show the date the repair started and the number of days.
+- Fixed: MeshCentral's footer covered the bottom of the Inventory page, including the buttons of tall windows.
+
 ## 1.4.20 - 2026-12-23
 
 - The Inventory icon in the side menu was blank in the classic interface.

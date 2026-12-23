@@ -4,6 +4,7 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
     const crypto = require('crypto');
     const model = require('./lib/model');
     const { createAudit, assetEntry, filterEntries, isUser, RETENTION_DAYS, DEFAULT_RETENTION } = require('./lib/audit');
+    const email = require('./lib/email');
     const manifest = require('./config.json');
     const plugin = {};
     const root = pluginHandler.parent;
@@ -104,8 +105,8 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
     async function domainSettings(domain) {
         const saved = await dbGet(`inventorysettings/${domain}`);
         return saved && saved.type === 'inventorysettings'
-            ? { mode: saved.mode, days: saved.days, ignoredUsers: model.normalizeIgnoredUsers(saved.ignoredUsers || []), auditDays: RETENTION_DAYS.includes(saved.auditDays) ? saved.auditDays : DEFAULT_RETENTION }
-            : { mode: 'meshcentral', days: 30, ignoredUsers: [], auditDays: DEFAULT_RETENTION };
+            ? { mode: saved.mode, days: saved.days, ignoredUsers: model.normalizeIgnoredUsers(saved.ignoredUsers || []), auditDays: RETENTION_DAYS.includes(saved.auditDays) ? saved.auditDays : DEFAULT_RETENTION, email: email.savedConfig(saved.email) }
+            : { mode: 'meshcentral', days: 30, ignoredUsers: [], auditDays: DEFAULT_RETENTION, email: email.savedConfig(null) };
     }
 
     const audit = createAudit({ dbGet, dbSet, dbRemove, dbAll, log, retention: async (domain) => (await domainSettings(domain)).auditDays });
@@ -353,7 +354,7 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
 
     async function dbSetAsset(asset) {
         await audit.ready(asset.domain);
-        await dbSet(asset);
+        await dbSet(email.trackRepair(asset, Date.now()));
         audit.add(asset.domain, model.takeNewHistory(asset).map((item) => assetEntry(asset, item)));
         if (isManualAsset(asset)) await dbSet(manualAssetBackup(asset));
         return asset;
@@ -970,7 +971,7 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
                 if (model.evaluateReviews(asset, policyForAsset(asset, settings), now)) await dbSetAsset(asset);
             }
             await reconcileCrossSourceDuplicates(domain, state.assets, 'synchronizer', now);
-            audit.purge(domain).catch((error) => log('Unable to remove old audit log entries', error));
+            audit.purge(domain).then(() => purgeEmails(domain)).catch((error) => log('Unable to remove old audit log entries', error));
             lastDomainScan.set(domain, Date.now());
         });
     }
@@ -1113,6 +1114,7 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
             reviewed: Object.keys(model.REVIEWABLE).map((reason) => model.reviewedEntry(asset, reason, reviewKeys(asset, reason, linkedNodes)))
                 .filter(Boolean).map((entry) => ({ reason: entry.reason, by: entry.by, at: entry.at })),
             identityResolutions: asset.identityResolutions || [],
+            repairSince: email.repairStart(asset),
             createdAt: asset.createdAt || null,
             updatedAt: asset.updatedAt || null
         };
@@ -1385,6 +1387,159 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
         return created;
     }
 
+    // ---------- Repair emails ----------
+    // What was sent is kept in memory as well, so a failed database write
+    // cannot send the same email again.
+    const emailStates = new Map(), emailRunning = new Set();
+    const EMAIL_RETRY_MS = 30 * 60 * 1000;
+
+    async function emailState(domain) {
+        if (!emailStates.has(domain)) {
+            const saved = await dbGet(`inventoryemailstate/${domain}`) || {};
+            if (!emailStates.has(domain)) emailStates.set(domain, { sent: saved.sent || {}, lastDay: saved.lastDay || '', retryAt: saved.retryAt || 0, failedDay: saved.failedDay || '', error: saved.error || '' });
+        }
+        return emailStates.get(domain);
+    }
+
+    function saveEmailState(domain, state) {
+        return dbSet(Object.assign({ _id: `inventoryemailstate/${domain}`, type: 'inventoryemailstate', domain }, state));
+    }
+
+    function mailServer(domain) {
+        const settings = root.config && root.config.domains && root.config.domains[domain];
+        return settings && settings.mailserver || root.mailserver || null;
+    }
+
+    async function purgeEmails(domain) {
+        const days = (await domainSettings(domain)).auditDays;
+        if (!days) return;
+        for (const document of await dbAll('inventoryemail', domain)) if (document.at < Date.now() - days * 86400000) await dbRemove(document._id);
+    }
+
+    // Sends one email, then adds it to the audit log with a copy of its contents.
+    async function sendEmail(domain, audience, message, actor) {
+        const rejected = await email.deliver(mailServer(domain), audience, message), at = Date.now(), emailId = crypto.randomUUID();
+        const names = message.rows.map((row) => row.name).join(', ');
+        audit.add(domain, [Object.assign(assetEntry({ _id: '' }, {
+            at, actor, action: 'email.sent',
+            details: [message.subject, `To: ${audience.to.join(', ')}`, audience.cc.length && `CC: ${audience.cc.join(', ')}`, rejected.length && `Not accepted: ${rejected.join(', ')}`, `Devices: ${names}`].filter(Boolean).join('; ')
+        }), { emailId })]);
+        try { await dbSet({ _id: `inventoryemail/${domain}/${emailId}`, type: 'inventoryemail', domain, at, to: audience.to, cc: audience.cc, message }); }
+        catch (error) { log('The email was sent, but its copy could not be saved', error); }
+        return { to: audience.to, cc: audience.cc, rejected };
+    }
+
+    async function checkRepairEmails(domain) {
+        if (emailRunning.has(domain) || inventoryMaintenanceActive) return;
+        emailRunning.add(domain);
+        try {
+            const config = (await domainSettings(domain)).email;
+            if (!config.enabled) return;
+            const now = Date.now(), local = email.localTime(now, config.timeZone), [hour, minute] = config.time.split(':').map(Number), state = await emailState(domain);
+            if (state.lastDay === local.day || local.minutes < hour * 60 + minute || state.retryAt > now) return;
+            const assets = await withQueue(`domain:${domain}`, async () => {
+                const all = await dbAll('inventoryasset', domain);
+                // Records without a known repair date are counted from now.
+                for (const asset of email.repairAssets(all)) if (!asset.repairSince) await dbSetAsset(asset);
+                return all;
+            });
+            const due = email.dueAssets(assets, config, state.sent, now), rows = (list) => list.map((asset) => email.deviceRow(asset, now, config.timeZone));
+            // Forget devices that are no longer in this repair.
+            const kept = {};
+            for (const asset of email.repairAssets(assets)) { const entry = email.sentFor(asset, state.sent); if (entry) kept[asset._id] = entry; }
+            state.sent = kept;
+            const errors = [];
+            if (due.first.length) {
+                try {
+                    await sendEmail(domain, email.recipients(config.to, config.cc), email.repairMessage('first', rows(due.first), { timeZone: config.timeZone }), 'system');
+                    for (const asset of due.first) state.sent[asset._id] = { since: email.repairStart(asset), first: now, escalated: 0 };
+                } catch (error) { errors.push(error); }
+            }
+            if (due.escalation.length) {
+                try {
+                    const message = email.repairMessage('escalation', rows(due.escalation), { firstSent: due.escalation.map((asset) => state.sent[asset._id].first), timeZone: config.timeZone });
+                    await sendEmail(domain, email.recipients(config.to, config.cc, config.escalateTo), message, 'system');
+                    for (const asset of due.escalation) state.sent[asset._id].escalated = now;
+                } catch (error) { errors.push(error); }
+            }
+            if (errors.length) {
+                state.retryAt = now + EMAIL_RETRY_MS;
+                state.error = errors[0].message;
+                if (state.failedDay !== local.day) auditEvent(domain, 'email.failed', 'system', state.error);
+                state.failedDay = local.day;
+                log(`Repair email for domain "${domain}": ${state.error}`);
+            } else Object.assign(state, { lastDay: local.day, retryAt: 0, failedDay: '', error: '' });
+            await saveEmailState(domain, state);
+        } finally {
+            emailRunning.delete(domain);
+        }
+    }
+
+    async function emailAction(action, command, session, domain) {
+        const check = await permissions(session.user, {});
+        if (!check('can_manage')) throw new Error('Permission denied.');
+        const now = Date.now(), ready = email.mailReady(mailServer(domain));
+        const overview = async (config, saved) => {
+            const state = await emailState(domain);
+            return { kind: 'email', config, saved: saved === true, ready, error: config.enabled ? state.error : '', sent: Object.assign({}, state.sent), checkedToday: state.lastDay === email.localTime(now, config.timeZone).day };
+        };
+
+        if (action === 'email-get') return overview((await domainSettings(domain)).email);
+
+        if (action === 'email-save') {
+            const next = email.normalizeConfig(command.config);
+            if (next.enabled && !ready) throw new Error('No mail server is set up in MeshCentral. Add one to config.json first.');
+            await withQueue(`domain:${domain}`, async () => {
+                const previous = await domainSettings(domain), changes = email.configChanges(previous.email, next), state = await emailState(domain);
+                await dbSet({ _id: `inventorysettings/${domain}`, type: 'inventorysettings', domain, mode: previous.mode, days: previous.days, ignoredUsers: previous.ignoredUsers, auditDays: previous.auditDays, email: next, updatedBy: session.user._id, updatedAt: now });
+                if (changes) auditEvent(domain, 'settings.changed', session.user._id, changes);
+                // When today's time has passed, the first check is tomorrow.
+                const local = email.localTime(now, next.timeZone), [hour, minute] = next.time.split(':').map(Number);
+                Object.assign(state, { retryAt: 0, error: '', failedDay: '' });
+                if (local.minutes >= hour * 60 + minute) state.lastDay = local.day;
+                else if (!previous.email.enabled || previous.email.time !== next.time) state.lastDay = '';
+                await saveEmailState(domain, state);
+            });
+            return overview(next, true);
+        }
+
+        const preview = (message, audience) => ({ kind: 'email-preview', request: Number(command.request) || 0, subject: message.subject, to: audience.to, cc: audience.cc, html: email.renderHtml(message, true) });
+
+        if (action === 'email-view') {
+            const id = model.text(command.emailId, 64), saved = /^[0-9a-f-]{36}$/.test(id) ? await dbGet(`inventoryemail/${domain}/${id}`) : null;
+            if (!saved || saved.type !== 'inventoryemail') throw new Error('The copy of this email is no longer available.');
+            return preview(saved.message, saved);
+        }
+
+        if (action === 'email-example' || action === 'email-test') {
+            const config = email.normalizeConfig(Object.assign({}, command.config, { enabled: false }));
+            const escalation = action === 'email-example' && command.example === 'escalation', message = email.exampleMessage(escalation ? 'escalation' : 'first', config, now);
+            const audience = email.recipients(config.to, config.cc, escalation ? config.escalateTo : []);
+            if (action === 'email-example') return preview(message, audience);
+            if (!audience.to.length) throw new Error('Enter at least one address in To.');
+            message.subject = `Test: ${message.subject}`;
+            message.intro = 'This is a test with example devices.';
+            const rejected = await email.deliver(mailServer(domain), audience, message);
+            auditEvent(domain, 'email.test', session.user._id, `To: ${audience.to.concat(audience.cc).join(', ')}`);
+            return { kind: 'email-tested', to: audience.to.concat(audience.cc), rejected };
+        }
+
+        // email-compose shows the email about the selected workstations, email-send sends it.
+        const ids = [...new Set(Array.isArray(command.assetIds) ? command.assetIds.filter((id) => typeof id === 'string' && id.length <= 512) : [])];
+        if (!ids.length) throw new Error('Select at least one workstation.');
+        if (ids.length > email.MAX_DEVICES) throw new Error(`Select up to ${email.MAX_DEVICES} workstations for one email.`);
+        const timeZone = email.savedConfig({ days: 1, time: '09:00', escalateDays: 1, timeZone: command.timeZone }).timeZone;
+        const wanted = new Set(ids), live = await liveContextForUser(domain, session.user);
+        const assets = (await dbAll('inventoryasset', domain)).filter((asset) => wanted.has(asset._id) && isWorkstation(asset) && visibleToUser(asset, session.user, live.accessibleMeshIds));
+        if (assets.length !== ids.length) throw new Error('Some of the selected workstations no longer exist. Refresh the page and select them again.');
+        const rows = assets.map((asset) => email.deviceRow(asset, now, timeZone)).sort((a, b) => (b.days || 0) - (a.days || 0) || a.name.localeCompare(b.name));
+        const message = email.manualMessage(rows, { subject: command.subject, note: command.note, sender: session.user.realname || session.user.name || session.user._id, now, timeZone });
+        if (action === 'email-compose') return preview(message, { to: [], cc: [] });
+        const audience = email.recipients(email.addresses(command.to, 'To'), email.addresses(command.cc, 'CC'));
+        if (!audience.to.length) throw new Error('Enter at least one address in To.');
+        return Object.assign({ kind: 'email-sent' }, await sendEmail(domain, audience, message, session.user._id));
+    }
+
     async function handleBrowserAction(command, session) {
         const action = model.text(command.pluginaction, 64);
         const domain = session.domain.id;
@@ -1404,7 +1559,8 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
                 peripheralTypes: model.PERIPHERAL_TYPES,
                 capabilities: {
                     canCreateManualWorkstation: check('can_manage'),
-                    canBackupRestore: check('can_manage')
+                    canBackupRestore: check('can_manage'),
+                    canEmail: check('can_manage') && email.mailReady(mailServer(domain))
                 }
             };
         }
@@ -1426,8 +1582,8 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
                 const ignoredUsers = supplied.ignoredUsers === undefined ? previous.ignoredUsers : model.normalizeIgnoredUsers(supplied.ignoredUsers);
                 const auditDays = supplied.auditDays === undefined ? previous.auditDays : Number(supplied.auditDays);
                 if (!RETENTION_DAYS.includes(auditDays)) throw new Error('Choose how long to keep the audit log.');
-                await dbSet({ _id: `inventorysettings/${domain}`, type: 'inventorysettings', domain, mode, days, ignoredUsers, auditDays, updatedBy: session.user._id, updatedAt: Date.now() });
-                const next = { mode, days, ignoredUsers, auditDays }, changes = settingsChanges(previous, next);
+                await dbSet({ _id: `inventorysettings/${domain}`, type: 'inventorysettings', domain, mode, days, ignoredUsers, auditDays, email: previous.email, updatedBy: session.user._id, updatedAt: Date.now() });
+                const next = { mode, days, ignoredUsers, auditDays, email: previous.email }, changes = settingsChanges(previous, next);
                 if (changes) auditEvent(domain, 'settings.changed', session.user._id, changes);
                 return next;
             });
@@ -1762,6 +1918,8 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
             };
         }
 
+        if (['email-get', 'email-save', 'email-view', 'email-example', 'email-test', 'email-compose', 'email-send'].includes(action)) return emailAction(action, command, session, domain);
+
         if (action === 'rescan') {
             const check = await permissions(session.user, {});
             if (!check('can_sync') && !check('can_manage')) throw new Error('Permission denied.');
@@ -1822,6 +1980,12 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
             for (const domain of domains) scanDomain(domain, true).catch((error) => log(`Scheduled scan failed for domain "${domain}"`, error));
         }, 6 * 60 * 60 * 1000);
         if (reviewTimer.unref) reviewTimer.unref();
+        const emailTimer = setInterval(() => {
+            if (pluginHandler.plugins && pluginHandler.plugins.inventory !== plugin) { clearInterval(emailTimer); return; }
+            const domains = root.config && root.config.domains ? Object.keys(root.config.domains) : [''];
+            for (const domain of domains) checkRepairEmails(domain).catch((error) => log(`Repair email check failed for domain "${domain}"`, error));
+        }, 60 * 1000);
+        if (emailTimer.unref) emailTimer.unref();
     };
 
 
@@ -2141,7 +2305,9 @@ module.exports.inventory = function inventoryPlugin(pluginHandler) {
                 frame.setAttribute('data-inventory-original-max-height', frame.style.maxHeight || '');
             }
             var top = frame.getBoundingClientRect().top;
-            var available = Math.max(240, Math.floor(window.innerHeight - Math.max(0, top)));
+            // Room for MeshCentral's footer, which some layouts keep at the bottom of the window.
+            var footer = document.getElementById('footer'), room = footer ? footer.getBoundingClientRect().height : 0;
+            var available = Math.max(240, Math.floor(window.innerHeight - room - Math.max(0, top)));
             var fittedHeight = available + 'px';
             // Avoid a MutationObserver loop when watching for MeshCentral's
             // own style rewrites.

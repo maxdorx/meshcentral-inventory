@@ -58,6 +58,7 @@ Inventory and lifecycle management for MeshCentral workstations and peripherals.
 - Detects missing, stale, duplicate, and conflicting records and lists them under **Needs review**, with the actions to resolve them in the list.
 - Deletes older MeshCentral records of the same computer with one button. Online records are never deleted.
 - Keeps a central audit log of manual and automatic changes, including deleted records, with search, filters and CSV export.
+- Emails workstations that stay in repair too long, with an escalation to other people, and sends a list of selected workstations by email.
 - Exports workstations and peripherals to CSV and imports peripherals from CSV.
 - Downloads and restores a full, validated Inventory backup.
 - Matches MeshCentral's classic or modern UI, including the selected theme and night mode.
@@ -81,6 +82,16 @@ A workstation can have a status and need a review at the same time, so the **Nee
 | Missing or incomplete hardware details, several MeshCentral records, possible duplicates | Mark as reviewed. The reason returns only when something new is found |
 
 Workstations with the status **Retired** get no review warnings. The warnings return if you change the status. **Assigned** can only be selected when a user is assigned.
+
+## Email
+
+The **Email** tab needs **Manage inventory** and a mail server in MeshCentral's `config.json`. Repair emails are off until you turn them on.
+
+- **First email**: sent once for each workstation, when it has had the status **In Repair** for the number of days you set. Inventory checks once a day at the time you choose.
+- **Escalation**: sent the number of days you set after the first email if the workstation is still in repair. It can repeat until the status changes.
+- **Send email**: select workstations on the **Workstations** tab to send them as a list to any address.
+
+The days start when the status changed to **In Repair**. If the history does not contain that date, they start at the first check. The first emails can include workstations from all device groups. Sent emails are kept as long as the audit log.
 
 ## Requirements
 

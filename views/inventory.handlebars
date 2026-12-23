@@ -76,7 +76,9 @@ window.hostPage = (function () {
         .inv-hidden { display: none !important; }
         /* The Audit log tab uses the same page with its own toolbar and table. */
         .inv-dashboard:not(.auditing) .inv-audit, .inv-dashboard.auditing #summaryCards, .inv-dashboard.auditing #assetToolbar, .inv-dashboard.auditing #activeFilters,
-        .inv-dashboard.auditing #reviewTools, .inv-dashboard.auditing #assetTable, .inv-dashboard:not(.inv-settings-open) #settingsPage, .inv-dashboard.inv-settings-open #summaryCards, .inv-dashboard.inv-settings-open #assetToolbar,
+        .inv-dashboard.auditing #reviewTools, .inv-dashboard.auditing #assetTable, .inv-dashboard:not(.inv-settings-open) #settingsPage, .inv-dashboard:not(.inv-email-open) #emailPage,
+        .inv-dashboard.inv-email-open #summaryCards, .inv-dashboard.inv-email-open #assetToolbar, .inv-dashboard.inv-email-open #activeFilters, .inv-dashboard.inv-email-open #reviewTools, .inv-dashboard.inv-email-open #assetTable,
+        .inv-dashboard.inv-settings-open #summaryCards, .inv-dashboard.inv-settings-open #assetToolbar,
         .inv-dashboard.inv-settings-open #activeFilters, .inv-dashboard.inv-settings-open #reviewTools, .inv-dashboard.inv-settings-open #assetTable { display: none !important; }
         #auditTable tbody tr:not(.can-open) { cursor: default; }
         .inv-table.fit #auditRows td:last-child { white-space: normal; min-width: 260px; padding-right: 16px; overflow-wrap: anywhere; }
@@ -193,6 +195,16 @@ window.hostPage = (function () {
         .inv-settings-save { margin: 12px 0; }
         .inv-settings-panel :disabled { opacity: .55; }
         .inv-settings-panel #backupControls { margin-top: 24px; }
+        .inv-email-check { display: flex; gap: 8px; align-items: center; margin: 6px 0; }
+        .inv-email-check input { margin: 0; flex: 0 0 auto; }
+        #emailPage h3 { margin-top: 20px; }
+        #emailPage h3:first-child { margin-top: 0; }
+        #emailPage p { margin: 6px 0; }
+        .inv-mail-head { margin: 0 0 8px; overflow-wrap: anywhere; }
+        .inv-mail-frame { display: block; width: 100%; height: 330px; border: 1px solid #8886; background: #fff; }
+        .inv-link { border: 0; padding: 0; background: none; color: inherit; font: inherit; text-decoration: underline; cursor: pointer; }
+        #emailModal .inv-modal-footer { align-items: center; }
+        #emailError { margin-right: auto; }
         .inv-import-summary { margin-bottom: 10px; font-weight: bold; }
         .inv-preview-wrap { max-height: 360px; overflow: auto; }
         @media (max-width: 1100px) {
@@ -208,6 +220,8 @@ window.hostPage = (function () {
             .inv-table { min-width: 0; }
             #assetTable th:nth-child(4), #assetTable td:nth-child(4),
             #assetTable th:nth-child(5), #assetTable td:nth-child(5) { display: none; }
+            #assetTable.selecting th:nth-child(4), #assetTable.selecting td:nth-child(4) { display: table-cell; }
+            #assetTable.selecting th:nth-child(6), #assetTable.selecting td:nth-child(6) { display: none; }
             .inv-tabbar .inv-actions { width: 100%; }
         }
     </style>
@@ -220,12 +234,14 @@ window.hostPage = (function () {
                 <button class="inv-tab active" id="workstationsTab" type="button" role="tab" aria-selected="true">Workstations</button>
                 <button class="inv-tab" id="peripheralsTab" type="button" role="tab" aria-selected="false">Peripherals</button>
                 <button class="inv-tab inv-hidden" id="auditTab" type="button" role="tab" aria-selected="false">Audit log</button>
+                <button class="inv-tab inv-hidden" id="emailTab" type="button" role="tab" aria-selected="false">Email</button>
                 <button class="inv-tab inv-hidden" id="settingsTab" type="button" role="tab" aria-selected="false">Settings</button>
             </nav>
             <div class="inv-subtitle inv-hidden" id="inventorySubtitle"></div>
             <div class="inv-actions">
                 <button class="inv-button" id="rescanButton" type="button">Synchronize</button>
                 <button class="inv-button" id="exportButton" type="button">Export CSV</button>
+                <button class="inv-button inv-hidden" id="sendEmailButton" type="button" disabled>Send email</button>
                 <details class="inv-more" id="dashboardMoreMenu">
                     <summary class="inv-button" aria-label="More inventory actions">More ▾</summary>
                     <div class="inv-menu" role="menu">
@@ -244,6 +260,9 @@ window.hostPage = (function () {
         <div class="inv-toolbar" id="assetToolbar">
             <input class="inv-input" id="searchInput" type="search" placeholder="Search device or assigned user…">
             <button class="inv-button" id="filtersButton" type="button" aria-haspopup="dialog">Filters</button>
+            <span class="inv-muted inv-hidden" id="selectionInfo"></span>
+            <button class="inv-button small inv-hidden" id="selectAllButton" type="button"></button>
+            <button class="inv-button small inv-hidden" id="clearSelectionButton" type="button">Clear selection</button>
             <!-- The filters in use. The Filters dialog edits copies, so Cancel changes nothing. -->
             <span class="inv-hidden" id="filterValues">
             <select class="inv-select" id="statusFilter"><option value="">All lifecycle states</option></select>
@@ -317,7 +336,7 @@ window.hostPage = (function () {
             <select class="inv-select" id="auditGroup" aria-label="Type of change">
                 <option value="">All types of change</option><option value="assignment">Assignment</option><option value="details">Status and details</option>
                 <option value="records">Records added or deleted</option><option value="review">Review</option><option value="hardware">Hardware identity and duplicates</option>
-                <option value="nodes">MeshCentral records</option><option value="system">Settings, backup and export</option>
+                <option value="nodes">MeshCentral records</option><option value="email">Emails</option><option value="system">Settings, backup and export</option>
             </select>
             <span class="inv-toolbar-spacer"></span>
             <div class="inv-pagination">
@@ -333,6 +352,59 @@ window.hostPage = (function () {
                 <tbody id="auditRows"></tbody>
             </table>
             <div class="inv-empty" id="auditEmpty">Loading audit log…</div>
+        </div>
+
+        <section class="inv-settings-panel" id="emailPage">
+            <h3>Repair emails</h3>
+            <p class="inv-review inv-hidden" id="emailWarning"></p>
+            <label class="inv-email-check"><input id="emailEnabled" type="checkbox"> Send an email when a workstation stays in repair too long</label>
+            <div class="inv-form-grid">
+                <div class="inv-field"><label for="emailDays">Send after this many days in repair</label><input class="inv-input" id="emailDays" type="number" min="1" max="365" step="1"></div>
+                <div class="inv-field"><label for="emailTime">Time to send</label><input class="inv-input" id="emailTime" type="time"></div>
+                <div class="inv-field"><label for="emailTo">To</label><input class="inv-input" id="emailTo" type="text" autocomplete="off"></div>
+                <div class="inv-field"><label for="emailCc">CC (optional)</label><input class="inv-input" id="emailCc" type="text" autocomplete="off"></div>
+            </div>
+            <p class="inv-muted">Separate addresses with a comma. Each workstation is in this email once. Workstations that reach the limit on the same day are in one email.</p>
+            <h3>Escalation</h3>
+            <label class="inv-email-check"><input id="emailEscalate" type="checkbox"> Send another email if the workstation is still in repair</label>
+            <div class="inv-form-grid">
+                <div class="inv-field"><label for="emailEscalateDays">Days after the first email</label><input class="inv-input" id="emailEscalateDays" type="number" min="1" max="365" step="1"></div>
+                <div class="inv-field"><label for="emailEscalateTo">Also send to (optional)</label><input class="inv-input" id="emailEscalateTo" type="text" autocomplete="off"></div>
+            </div>
+            <label class="inv-email-check"><input id="emailRepeat" type="checkbox"> <span id="emailRepeatLabel"></span></label>
+            <p id="emailStatus"></p>
+            <div class="inv-actions inv-settings-save">
+                <button class="inv-button primary" id="saveEmail" type="button" disabled>Save</button>
+                <button class="inv-button" id="emailExampleFirst" type="button">Preview first email</button>
+                <button class="inv-button" id="emailExampleEscalation" type="button">Preview escalation</button>
+                <button class="inv-button" id="emailTest" type="button">Send test email</button>
+                <span class="inv-muted" id="emailState"></span>
+            </div>
+            <p class="inv-muted">Emails are sent through the mail server that is set up in MeshCentral. Every email is saved in the audit log.</p>
+        </section>
+
+        <div class="inv-modal-backdrop inv-hidden" id="emailModal">
+            <div class="inv-modal" role="dialog" aria-modal="true" aria-labelledby="emailModalTitle">
+                <div class="inv-modal-header"><h2 id="emailModalTitle">Send email</h2><button class="inv-close" id="closeEmailModal" type="button" aria-label="Close">×</button></div>
+                <div class="inv-modal-body">
+                    <div id="emailCompose">
+                        <div class="inv-form-grid">
+                            <div class="inv-field"><label for="composeTo">To</label><input class="inv-input" id="composeTo" type="text" autocomplete="off"></div>
+                            <div class="inv-field"><label for="composeCc">CC (optional)</label><input class="inv-input" id="composeCc" type="text" autocomplete="off"></div>
+                            <div class="inv-field full"><label for="composeSubject">Subject</label><input class="inv-input" id="composeSubject" type="text" maxlength="200"></div>
+                            <div class="inv-field full"><label for="composeNote">Note (optional)</label><textarea class="inv-textarea" id="composeNote" rows="2" maxlength="4000"></textarea></div>
+                        </div>
+                        <p class="inv-muted">Separate addresses with a comma.</p>
+                    </div>
+                    <p class="inv-mail-head" id="emailHead"></p>
+                    <iframe class="inv-mail-frame" id="emailFrame" title="Email preview" sandbox="allow-same-origin"></iframe>
+                </div>
+                <div class="inv-modal-footer">
+                    <span class="inv-review" id="emailError" role="alert"></span>
+                    <button class="inv-button" id="cancelEmail" type="button">Cancel</button>
+                    <button class="inv-button primary" id="confirmEmail" type="button">Send email</button>
+                </div>
+            </div>
         </div>
 
         <section class="inv-settings-panel" id="settingsPage">
@@ -658,6 +730,13 @@ window.hostPage = (function () {
             'review-bulk': 'Updating review status…',
             'audit-list': 'Loading audit log…',
             'audit-export': 'Preparing audit log…',
+            'email-get': 'Loading email settings…',
+            'email-save': 'Saving email settings…',
+            'email-view': 'Opening email…',
+            'email-example': 'Preparing preview…',
+            'email-compose': 'Preparing email…',
+            'email-test': 'Sending test email…',
+            'email-send': 'Sending email…',
             'old-records-check': 'Checking MeshCentral records…',
             'old-records-done': 'Deleting older MeshCentral record…',
             'workstation-create': 'Adding workstation…',
@@ -752,7 +831,7 @@ window.hostPage = (function () {
         if (boot.mode === 'device') return 'workstations';
         try {
             var tab = new URL(window.parent.location.href).searchParams.get('inventorytab');
-            return tab === 'peripherals' || ((tab === 'audit' || tab === 'settings') && can('can_manage')) ? tab : 'workstations';
+            return tab === 'peripherals' || ((tab === 'audit' || tab === 'email' || tab === 'settings') && can('can_manage')) ? tab : 'workstations';
         }
         catch (error) { return 'workstations'; }
     }
@@ -772,11 +851,16 @@ window.hostPage = (function () {
     }
 
     function setActiveTab(tab, updateUrl) {
-        var nextTab = tab === 'peripherals' || ((tab === 'audit' || tab === 'settings') && can('can_manage')) ? tab : 'workstations', auditing = nextTab === 'audit', settings = nextTab === 'settings';
+        var nextTab = tab === 'peripherals' || ((tab === 'audit' || tab === 'email' || tab === 'settings') && can('can_manage')) ? tab : 'workstations', auditing = nextTab === 'audit', settings = nextTab === 'settings', mailing = nextTab === 'email', opened = state.activeTab !== nextTab;
         if (state.settingsDirty && state.activeTab === 'settings' && !settings) {
             if (!window.confirm('Discard your unsaved changes?')) return;
             fillSettings();
         }
+        if (state.emailDirty && state.activeTab === 'email' && !mailing) {
+            if (!window.confirm('Discard your unsaved changes?')) return;
+            fillEmail();
+        }
+        if (nextTab !== 'workstations') state.checked = {};
         if (!state.selected) state.returnToAudit = false;
         if (state.activeTab !== nextTab) byId('recordFilter').value = 'active';
         state.activeTab = nextTab;
@@ -794,12 +878,17 @@ window.hostPage = (function () {
         byId('settingsTab').setAttribute('aria-selected', settings ? 'true' : 'false');
         byId('settingsTab').classList.toggle('inv-hidden', !can('can_manage'));
         byId('dashboard').classList.toggle('inv-settings-open', settings);
-        byId('exportButton').classList.toggle('inv-hidden', settings);
+        byId('emailTab').classList.toggle('active', mailing);
+        byId('emailTab').setAttribute('aria-selected', mailing ? 'true' : 'false');
+        byId('emailTab').classList.toggle('inv-hidden', !can('can_manage'));
+        byId('dashboard').classList.toggle('inv-email-open', mailing);
+        byId('exportButton').classList.toggle('inv-hidden', settings || mailing);
         // Import and its template are for peripherals only.
         byId('dashboardMoreMenu').classList.toggle('inv-hidden', nextTab !== 'peripherals' || !can('can_manage'));
         var peripherals = state.activeTab === 'peripherals';
-        byId('rescanButton').classList.toggle('inv-hidden', auditing || settings || peripherals || !(can('can_sync') || can('can_manage')));
-        byId('addWorkstationButton').classList.toggle('inv-hidden', auditing || settings || peripherals || !can('can_manage') || !state.capabilities.canCreateManualWorkstation);
+        byId('rescanButton').classList.toggle('inv-hidden', auditing || settings || mailing || peripherals || !(can('can_sync') || can('can_manage')));
+        byId('addWorkstationButton').classList.toggle('inv-hidden', auditing || settings || mailing || peripherals || !can('can_manage') || !state.capabilities.canCreateManualWorkstation);
+        byId('sendEmailButton').classList.toggle('inv-hidden', nextTab !== 'workstations' || boot.mode === 'device' || !can('can_manage'));
         byId('templateButton').classList.toggle('inv-hidden', !peripherals || !can('can_manage'));
         byId('importButton').classList.toggle('inv-hidden', !peripherals || !can('can_manage'));
         byId('addPeripheralButton').classList.toggle('inv-hidden', !peripherals || !can('can_manage'));
@@ -814,7 +903,8 @@ window.hostPage = (function () {
         if (updateUrl) setTabUrl();
         syncHostTabs();
         if (auditing) loadAudit(0);
-        if (auditing || settings) return;
+        if (mailing && (opened || !state.email)) send('email-get', {});
+        if (auditing || settings || mailing) return;
         renderSummary();
         renderRows();
     }
@@ -928,17 +1018,17 @@ window.hostPage = (function () {
         } catch (error) { /* Outside MeshCentral (or cross-origin), the browser defaults apply. */ }
     }
 
-    // On the Inventory page, Workstations, Peripherals, Audit log and Settings go into MeshCentral's
+    // On the Inventory page, Workstations, Peripherals, Audit log, Email and Settings go into MeshCentral's
     // sub-menu row; inside a device's Inventory tab there are no tabs.
     function hostInventory() {
         try { return boot.mode !== 'device' && window.parent.pluginHandler && window.parent.pluginHandler.inventory; } catch (error) { return null; }
     }
     function syncHostTabs() {
         var host = hostInventory();
-        var shown = Boolean(host && host.setInventorySubMenu && host.setInventorySubMenu([{ id: 'workstations', label: 'Workstations' }, { id: 'peripherals', label: 'Peripherals' }].concat(can('can_manage') ? [{ id: 'audit', label: 'Audit log' }, { id: 'settings', label: 'Settings' }] : []), state.activeTab));
+        var shown = Boolean(host && host.setInventorySubMenu && host.setInventorySubMenu([{ id: 'workstations', label: 'Workstations' }, { id: 'peripherals', label: 'Peripherals' }].concat(can('can_manage') ? [{ id: 'audit', label: 'Audit log' }, { id: 'email', label: 'Email' }, { id: 'settings', label: 'Settings' }] : []), state.activeTab));
         byId('inventoryTabs').classList.toggle('inv-hidden', shown || boot.mode === 'device');
         // With the tabs in MeshCentral's sub-menu, the row keeps a one-line description beside the buttons, as in ScriptTask.
-        byId('inventorySubtitle').textContent = state.activeTab === 'settings' ? 'Inactive devices, ignored accounts, audit log and backup.' : state.activeTab === 'audit' ? 'All changes to Inventory, including deleted records.' : state.activeTab === 'peripherals' ? 'Peripherals assigned to people and workstations.' : 'Workstations from MeshCentral agents and manual records.';
+        byId('inventorySubtitle').textContent = state.activeTab === 'settings' ? 'Inactive devices, ignored accounts, audit log and backup.' : state.activeTab === 'email' ? 'Emails about workstations in repair.' : state.activeTab === 'audit' ? 'All changes to Inventory, including deleted records.' : state.activeTab === 'peripherals' ? 'Peripherals assigned to people and workstations.' : 'Workstations from MeshCentral agents and manual records.';
         byId('inventorySubtitle').classList.toggle('inv-hidden', !shown);
     }
     function syncHostDetail() {
@@ -1130,11 +1220,13 @@ window.hostPage = (function () {
     }
     function filterCopies() { return Array.prototype.slice.call(byId('filtersForm').querySelectorAll('select')); }
 
-    // Selecting is part of the Needs review list only.
     function reviewListed() {
         return state.activeTab === 'workstations' && (state.cardFilter === 'review' || byId('reviewFilter').value === 'review');
     }
     function reviewSelecting() { return can('can_manage') && reviewListed(); }
+    // Workstations are selected to email them or to mark them as reviewed.
+    function canSelect() { return can('can_manage') && state.activeTab === 'workstations'; }
+    function selectedAssets() { return state.assets.filter(function (asset) { return state.checked[asset.id] && !isPeripheral(asset); }); }
     // The reasons Mark as reviewed clears, or null when there are none.
     function clearableReasons(asset) {
         var items = reviewItems(asset).filter(function (item) { return item.clearable; });
@@ -1145,7 +1237,6 @@ window.hostPage = (function () {
         box.type = 'checkbox';
         box.setAttribute('aria-label', label);
         box.disabled = !assets.length;
-        if (box.disabled && tag === 'td') cell.title = 'Open this workstation to decide.';
         box.checked = assets.length > 0 && assets.every(function (asset) { return state.checked[asset.id]; });
         box.addEventListener('change', function () {
             assets.forEach(function (asset) { if (box.checked) state.checked[asset.id] = true; else delete state.checked[asset.id]; });
@@ -1158,10 +1249,21 @@ window.hostPage = (function () {
     function checkedAssets() { return filteredAssets().filter(function (asset) { return state.checked[asset.id] && clearableReasons(asset); }); }
     function renderReviewTools(selecting) {
         byId('reviewTools').classList.toggle('inv-hidden', !selecting);
-        if (!selecting) { state.checked = {}; return; }
-        var count = checkedAssets().length;
+        if (!selecting) return;
+        var count = checkedAssets().length, others = filteredAssets().filter(function (asset) { return state.checked[asset.id]; }).length - count;
         byId('markReviewedButton').disabled = !count;
-        byId('reviewSelection').textContent = count ? count + ' selected' : 'Select workstations to mark as reviewed.';
+        byId('reviewSelection').textContent = (count ? count + ' can be marked as reviewed.' : others ? '' : 'Select workstations to mark as reviewed.') + (others ? ' ' + others + (others === 1 ? ' needs a decision: use the buttons on its line.' : ' need a decision: use the buttons on their lines.') : '');
+    }
+    function renderSelection(filtered) {
+        var selected = canSelect() ? selectedAssets().length : 0, more = filtered.some(function (asset) { return !state.checked[asset.id]; });
+        byId('selectionInfo').textContent = selected + ' selected';
+        byId('selectAllButton').textContent = 'Select all ' + filtered.length;
+        byId('selectionInfo').classList.toggle('inv-hidden', !selected);
+        byId('clearSelectionButton').classList.toggle('inv-hidden', !selected);
+        byId('selectAllButton').classList.toggle('inv-hidden', !selected || !more);
+        byId('sendEmailButton').textContent = 'Send email' + (selected ? ' (' + selected + ')' : '');
+        byId('sendEmailButton').disabled = !selected || !state.capabilities.canEmail;
+        byId('sendEmailButton').title = !state.capabilities.canEmail ? 'No mail server is set up in MeshCentral.' : selected ? '' : 'Select one or more workstations first.';
     }
     function lastSeenText(time) {
         if (!time) return 'Last seen unknown';
@@ -1279,10 +1381,12 @@ window.hostPage = (function () {
             cell.setAttribute('scope', 'col');
             header.appendChild(cell);
         });
-        var selecting = reviewSelecting();
-        if (selecting) header.insertBefore(checkCell('th', 'Select all on this page', assets.filter(clearableReasons)), header.firstChild);
+        var selecting = canSelect();
+        byId('assetTable').classList.toggle('selecting', selecting);
+        if (selecting) header.insertBefore(checkCell('th', 'Select all on this page', assets), header.firstChild);
         head.appendChild(header);
-        renderReviewTools(selecting);
+        renderReviewTools(reviewSelecting());
+        renderSelection(filtered);
         byId('resultCount').textContent = filtered.length ? ((start + 1) + '–' + (start + assets.length) + ' of ' + filtered.length) : '0 results';
         byId('previousPage').disabled = state.page <= 1;
         byId('nextPage').disabled = state.page >= pages;
@@ -1328,6 +1432,7 @@ window.hostPage = (function () {
 
             var statusCell = document.createElement('td');
             statusCell.appendChild(node('span', 'inv-badge ' + statusClass(asset.status), asset.status));
+            if (asset.status === 'In Repair' && asset.repairSince) statusCell.appendChild(node('div', 'inv-muted', 'Since ' + new Date(asset.repairSince).toLocaleDateString() + ' (' + dayText(repairDays(asset)) + ')'));
             row.appendChild(statusCell);
             row.appendChild(textCell(assignmentText(asset)));
             row.appendChild(textCell(value(asset.manual && asset.manual.location, '—')));
@@ -1350,7 +1455,7 @@ window.hostPage = (function () {
                 reviewCell.appendChild(reviewBadge);
             }
             row.appendChild(reviewCell);
-            if (selecting) row.insertBefore(checkCell('td', 'Select ' + value(asset.name, 'unnamed device'), clearableReasons(asset) ? [asset] : []), row.firstChild);
+            if (selecting) row.insertBefore(checkCell('td', 'Select ' + value(asset.name, 'unnamed device'), [asset]), row.firstChild);
             body.appendChild(row);
         });
     }
@@ -1600,6 +1705,9 @@ window.hostPage = (function () {
         'node.removed': 'Older MeshCentral record deleted',
         'asset.deleted': 'Record deleted',
         'settings.changed': 'Settings changed',
+        'email.sent': 'Email sent',
+        'email.failed': 'Email not sent',
+        'email.test': 'Test email sent',
         'backup.downloaded': 'Backup downloaded',
         'backup.restored': 'Backup restored',
         'audit.exported': 'Audit log exported',
@@ -1952,7 +2060,15 @@ window.hostPage = (function () {
             row.appendChild(device);
             row.appendChild(node('td', '', historyLabel(entry.action)));
             row.appendChild(node('td', auditActor(entry.actor) === 'Automatic' ? 'inv-muted' : '', auditActor(entry.actor)));
-            row.appendChild(node('td', '', historyDetails(entry)));
+            var details = node('td', '', historyDetails(entry));
+            if (entry.emailId) {
+                var view = node('button', 'inv-link', 'View email');
+                view.type = 'button';
+                view.addEventListener('click', function () { requestEmail('email-view', { emailId: entry.emailId }, 'Sent email, ' + formatDate(entry.at)); });
+                details.appendChild(document.createTextNode(' '));
+                details.appendChild(view);
+            }
+            row.appendChild(details);
             if (known) {
                 var open = function () { state.returnToAudit = true; openAsset(entry.assetId); };
                 row.className = 'can-open';
@@ -2041,6 +2157,120 @@ window.hostPage = (function () {
         byId('saveSettings').disabled = !state.settingsDirty;
         byId('settingsState').textContent = state.settingsDirty ? 'You have unsaved changes.' : '';
     }
+
+    // ---------- Email ----------
+    function dayText(days) { return days + (days === 1 ? ' day' : ' days'); }
+    // Calendar days, as in the email.
+    function repairDays(asset) {
+        var from = new Date(asset.repairSince), to = new Date();
+        return Math.max(0, Math.round((Date.UTC(to.getFullYear(), to.getMonth(), to.getDate()) - Date.UTC(from.getFullYear(), from.getMonth(), from.getDate())) / 86400000));
+    }
+    function timeZone() { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'; } catch (error) { return 'UTC'; } }
+    function emailForm() {
+        return {
+            enabled: byId('emailEnabled').checked, days: Number(byId('emailDays').value), time: byId('emailTime').value, to: byId('emailTo').value.trim(), cc: byId('emailCc').value.trim(),
+            escalate: byId('emailEscalate').checked, escalateDays: Number(byId('emailEscalateDays').value), escalateTo: byId('emailEscalateTo').value.trim(), repeat: byId('emailRepeat').checked, timeZone: timeZone()
+        };
+    }
+    function fillEmail() {
+        var config = state.email && state.email.config;
+        if (!config) return;
+        byId('emailEnabled').checked = config.enabled;
+        byId('emailDays').value = config.days;
+        byId('emailTime').value = config.time;
+        byId('emailTo').value = config.to.join(', ');
+        byId('emailCc').value = config.cc.join(', ');
+        byId('emailEscalate').checked = config.escalate;
+        byId('emailEscalateDays').value = config.escalateDays;
+        byId('emailEscalateTo').value = config.escalateTo.join(', ');
+        byId('emailRepeat').checked = config.repeat;
+        state.emailBaseline = JSON.stringify(emailForm());
+        updateEmail();
+    }
+    function updateEmail() {
+        if (!state.email) return;
+        var form = emailForm(), on = form.enabled, escalate = on && form.escalate, ready = state.email.ready;
+        state.emailDirty = JSON.stringify(form) !== state.emailBaseline;
+        ['emailDays', 'emailTime', 'emailTo', 'emailCc', 'emailEscalate'].forEach(function (id) { byId(id).disabled = !on; });
+        ['emailEscalateDays', 'emailEscalateTo', 'emailRepeat', 'emailExampleEscalation'].forEach(function (id) { byId(id).disabled = !escalate; });
+        byId('emailExampleFirst').disabled = !on;
+        byId('emailTest').disabled = !on || !ready;
+        byId('saveEmail').disabled = !state.emailDirty;
+        byId('emailState').textContent = state.emailDirty ? 'You have unsaved changes.' : '';
+        byId('emailRepeatLabel').textContent = 'Repeat every ' + dayText(form.escalateDays || 1) + ' until the workstation is back';
+        var warning = !ready ? 'No mail server is set up in MeshCentral. Add one to config.json first.' : state.email.error ? 'The last email was not sent. ' + state.email.error + ' Inventory tries again every 30 minutes.' : '';
+        byId('emailWarning').textContent = warning;
+        byId('emailWarning').classList.toggle('inv-hidden', !warning);
+        var text = 'Repair emails are off.';
+        if (on) {
+            var waiting = state.assets.filter(function (asset) {
+                var sent = state.email.sent[asset.id];
+                return !isPeripheral(asset) && asset.recordState !== 'Archived' && asset.status === 'In Repair' && asset.repairSince && !(sent && sent.since === asset.repairSince) && repairDays(asset) >= form.days;
+            }).length;
+            text = 'First email after ' + dayText(form.days) + (escalate ? ', escalation ' + dayText(form.escalateDays) + ' later' + (form.repeat ? ', then every ' + dayText(form.escalateDays) : '') : '') + '. ' +
+                (waiting ? waiting + (waiting === 1 ? ' workstation has' : ' workstations have') + ' already reached the limit and will be in the next email.' : 'No workstation is waiting for a first email now.');
+        }
+        byId('emailStatus').textContent = text;
+    }
+
+    // One dialog for writing an email, for the previews and for sent emails.
+    var emailRequest = 0;
+    function requestEmail(action, payload, title, compose) {
+        emailRequest++;
+        state.emailDialog = { request: emailRequest, title: title, compose: compose || null };
+        send(action, Object.assign({ request: emailRequest }, payload));
+    }
+    function composeEmail() {
+        var ids = selectedAssets().map(function (asset) { return asset.id; });
+        if (ids.length) requestEmail('email-compose', { assetIds: ids, timeZone: timeZone() }, 'Send email about ' + ids.length + (ids.length === 1 ? ' workstation' : ' workstations'), ids);
+    }
+    function lastRecipients() {
+        try { return JSON.parse(window.localStorage.getItem('meshcentral.inventory.recipients')) || {}; } catch (error) { return {}; }
+    }
+    function openEmailModal(result) {
+        var dialog = state.emailDialog;
+        if (!dialog || dialog.request !== result.request) return;
+        var compose = Boolean(dialog.compose), last = lastRecipients();
+        byId('emailModalTitle').textContent = dialog.title;
+        byId('emailCompose').classList.toggle('inv-hidden', !compose);
+        byId('confirmEmail').classList.toggle('inv-hidden', !compose);
+        byId('cancelEmail').textContent = compose ? 'Cancel' : 'Close';
+        byId('emailError').textContent = '';
+        byId('emailHead').textContent = compose ? 'Preview' : 'Subject: ' + result.subject + ' · To: ' + (result.to.join(', ') || 'no address yet') + (result.cc.length ? ' · CC: ' + result.cc.join(', ') : '');
+        if (compose) {
+            byId('composeTo').value = value(last.to);
+            byId('composeCc').value = value(last.cc);
+            byId('composeSubject').value = result.subject;
+            byId('composeNote').value = '';
+        }
+        byId('emailFrame').srcdoc = result.html;
+        state.modalTrigger = document.activeElement;
+        byId('emailModal').classList.remove('inv-hidden');
+        byId(compose ? 'composeTo' : 'cancelEmail').focus();
+    }
+    function closeEmailModal() {
+        byId('emailModal').classList.add('inv-hidden');
+        byId('emailFrame').srcdoc = '';
+        state.emailDialog = null;
+        if (state.modalTrigger && state.modalTrigger.focus) state.modalTrigger.focus();
+        state.modalTrigger = null;
+    }
+    function updateEmailPreview() {
+        var page = byId('emailFrame').contentDocument, title = page && page.getElementById('mail-title'), note = page && page.getElementById('mail-note');
+        byId('emailError').textContent = '';
+        if (!title || !note) return;
+        title.textContent = byId('composeSubject').value;
+        note.style.display = byId('composeNote').value.trim() ? '' : 'none';
+        note.querySelector('span').style.whiteSpace = 'pre-wrap';
+        note.querySelector('span').textContent = byId('composeNote').value.trim();
+    }
+    function confirmEmail() {
+        if (state.loading || !state.emailDialog || !state.emailDialog.compose) return;
+        if (!byId('composeTo').value.trim()) { byId('emailError').textContent = 'Enter at least one address in To.'; byId('composeTo').focus(); return; }
+        byId('emailError').textContent = '';
+        send('email-send', { assetIds: state.emailDialog.compose, to: byId('composeTo').value, cc: byId('composeCc').value, subject: byId('composeSubject').value, note: byId('composeNote').value, timeZone: timeZone() });
+    }
+    function notAccepted(result) { return result.rejected.length ? ' Not accepted: ' + result.rejected.join(', ') + '.' : ''; }
 
     function resetWorkstationForm() {
         ['addWorkstationName', 'addWorkstationAssetTag', 'addWorkstationSerial', 'addWorkstationUuid', 'addWorkstationManufacturer', 'addWorkstationModel', 'addWorkstationOs', 'addWorkstationUser', 'addWorkstationLocation', 'addWorkstationPurchaseDate', 'addWorkstationWarrantyEnd', 'addWorkstationNotes'].forEach(function (id) { byId(id).value = ''; });
@@ -2266,6 +2496,7 @@ window.hostPage = (function () {
         setLoading(Object.keys(state.pendingRequests).length > 0);
         if (!message.ok) {
             if (pending.action === 'get' && !state.selected) setAssetUrl('');
+            if (pending.action === 'email-send' && state.emailDialog) { byId('emailError').textContent = message.error || 'The email was not sent.'; return true; }
             showToast(message.error || 'Inventory request failed.', true);
             return true;
         }
@@ -2311,6 +2542,20 @@ window.hostPage = (function () {
             renderAudit(result);
         } else if (result.kind === 'audit-export') {
             downloadAudit(result);
+        } else if (result.kind === 'email') {
+            state.email = result;
+            if (result.saved || !state.emailDirty) fillEmail();
+            if (result.saved) showToast('Email settings saved.');
+        } else if (result.kind === 'email-preview') {
+            openEmailModal(result);
+        } else if (result.kind === 'email-tested') {
+            showToast('Test email sent to ' + result.to.join(', ') + '.' + notAccepted(result), result.rejected.length > 0);
+        } else if (result.kind === 'email-sent') {
+            try { window.localStorage.setItem('meshcentral.inventory.recipients', JSON.stringify({ to: result.to.join(', '), cc: result.cc.join(', ') })); } catch (error) { /* Storage can be disabled. */ }
+            closeEmailModal();
+            state.checked = {};
+            renderRows();
+            showToast('Email sent to ' + result.to.concat(result.cc).join(', ') + '. It is saved in the audit log.' + notAccepted(result), result.rejected.length > 0);
         } else if (result.kind === 'old-records-confirmed') {
             window.parent.meshserver.send({ action: 'removedevices', nodeids: result.nodeids });
             send('old-records-done', { assetId: result.assetId });
@@ -2414,6 +2659,7 @@ window.hostPage = (function () {
         byId('workstationsTab').addEventListener('click', function () { setActiveTab('workstations', true); });
         byId('peripheralsTab').addEventListener('click', function () { setActiveTab('peripherals', true); });
         byId('auditTab').addEventListener('click', function () { setActiveTab('audit', true); });
+        byId('emailTab').addEventListener('click', function () { setActiveTab('email', true); });
         byId('settingsTab').addEventListener('click', function () { setActiveTab('settings', true); });
         renderAuditUsers([]);
         var auditTimer = null;
@@ -2429,7 +2675,7 @@ window.hostPage = (function () {
         byId('inventoryTabs').addEventListener('keydown', function (event) {
             if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
             event.preventDefault();
-            var tabs = ['workstations', 'peripherals'].concat(can('can_manage') ? ['audit', 'settings'] : []);
+            var tabs = ['workstations', 'peripherals'].concat(can('can_manage') ? ['audit', 'email', 'settings'] : []);
             var next = tabs[(tabs.indexOf(state.activeTab) + (event.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length];
             setActiveTab(next, true);
             byId(next + 'Tab').focus();
@@ -2465,6 +2711,19 @@ window.hostPage = (function () {
         byId('settingsPage').addEventListener('input', updateSettingsDirty);
         byId('settingsPage').addEventListener('change', updateSettingsDirty);
         byId('saveSettings').addEventListener('click', function () { send('settings-update', { settings: settingsForm() }); });
+        byId('emailPage').addEventListener('input', updateEmail);
+        byId('emailPage').addEventListener('change', updateEmail);
+        byId('saveEmail').addEventListener('click', function () { send('email-save', { config: emailForm() }); });
+        byId('emailExampleFirst').addEventListener('click', function () { requestEmail('email-example', { example: 'first', config: emailForm() }, 'Preview with example devices: first email'); });
+        byId('emailExampleEscalation').addEventListener('click', function () { requestEmail('email-example', { example: 'escalation', config: emailForm() }, 'Preview with example devices: escalation'); });
+        byId('emailTest').addEventListener('click', function () { send('email-test', { config: emailForm() }); });
+        byId('sendEmailButton').addEventListener('click', composeEmail);
+        byId('selectAllButton').addEventListener('click', function () { filteredAssets().forEach(function (asset) { state.checked[asset.id] = true; }); renderRows(); });
+        byId('clearSelectionButton').addEventListener('click', function () { state.checked = {}; renderRows(); });
+        byId('closeEmailModal').addEventListener('click', closeEmailModal);
+        byId('cancelEmail').addEventListener('click', closeEmailModal);
+        byId('confirmEmail').addEventListener('click', confirmEmail);
+        ['composeTo', 'composeCc', 'composeSubject', 'composeNote'].forEach(function (id) { byId(id).addEventListener('input', updateEmailPreview); });
         byId('downloadBackupButton').addEventListener('click', function () { send('backup-export', {}); });
         byId('restoreBackupButton').addEventListener('click', function () { byId('restoreBackupInput').click(); });
         byId('restoreBackupInput').addEventListener('change', selectInventoryBackup);
@@ -2505,6 +2764,7 @@ window.hostPage = (function () {
                     else if (modal.id === 'importModal') closeImportModal();
                     else if (modal.id === 'filtersModal') closeFiltersModal();
                     else if (modal.id === 'reviewModal') closeReviewModal();
+                    else if (modal.id === 'emailModal') closeEmailModal();
                 } else {
                     byId('dashboardMoreMenu').open = false;
                     byId('detailMoreMenu').open = false;
@@ -2528,6 +2788,13 @@ window.hostPage = (function () {
         syncHostDetail();
         setActiveTab(state.activeTab, false);
         send('list', {});
+        // MeshCentral's own styles can still be loading, so measure the page again.
+        [1000, 3000, 6000].forEach(function (delay) {
+            setTimeout(function () {
+                var host = hostInventory();
+                if (host && host.fitInventoryFrame && window.frameElement && window.frameElement.offsetParent) host.fitInventoryFrame(true);
+            }, delay);
+        });
     }
 
     window.InventoryApp = {
